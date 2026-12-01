@@ -21,67 +21,43 @@ from kivy.graphics import Color, RoundedRectangle
 Window.clearcolor = (1, 1, 1, 1)
 
 STATE_FILE = "meter_state.json"
+CTRL_FILE = "meter_ctrl.json"
+LIVE_GPS_FILE = "gps_live.json"
 
-# ஆண்ட்ராய்டு நேரடி GPS லொகேஷன் லிசனர்
 if platform == 'android':
-    from jnius import autoclass, PythonJavaClass, java_method
+    from jnius import autoclass
     PythonActivity = autoclass('org.kivy.android.PythonActivity')
     Context = autoclass('android.content.Context')
-    LocationManager = autoclass('android.location.LocationManager')
-    Looper = autoclass('android.os.Looper')
     PowerManager = autoclass('android.os.PowerManager')
+    ToneGenerator = autoclass('android.media.ToneGenerator')
+    AudioManager = autoclass('android.media.AudioManager')
 
-    class AndroidLocationListener(PythonJavaClass):
-        __javainterfaces__ = ['android/location/LocationListener']
-        __javacontext__ = 'app'
 
-        def __init__(self, callback):
-            super().__init__()
-            self.callback = callback
+def save_json_atomic(filepath, data):
+    tmp = filepath + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, filepath)
+    except Exception:
+        pass
 
-        def _process_loc(self, location):
-            if location is not None:
-                lat = location.getLatitude()
-                lon = location.getLongitude()
-                has_spd = location.hasSpeed()
-                speed = location.getSpeed() if has_spd else 0.0
-                accuracy = location.getAccuracy() if location.hasAccuracy() else 50.0
-                self.callback(lat, lon, speed, has_spd, accuracy)
 
-        @java_method('(Landroid/location/Location;)V', name='onLocationChanged')
-        def onLocationChangedSingle(self, location):
-            self._process_loc(location)
-
-        @java_method('(Ljava/util/List;)V', name='onLocationChanged')
-        def onLocationChangedList(self, locations):
-            if locations is not None and locations.size() > 0:
-                last_loc = locations.get(locations.size() - 1)
-                self._process_loc(last_loc)
-
-        @java_method('(I)V')
-        def onFlushComplete(self, requestCode):
+def load_json(filepath, default):
+    if os.path.exists(filepath):
+        try:
+            with open(filepath, "r") as f:
+                return json.load(f)
+        except Exception:
             pass
-
-        @java_method('(Ljava/lang/String;ILandroid/os/Bundle;)V')
-        def onStatusChanged(self, provider, status, extras):
-            pass
-
-        @java_method('(Ljava/lang/String;)V')
-        def onProviderEnabled(self, provider):
-            pass
-
-        @java_method('(Ljava/lang/String;)V')
-        def onProviderDisabled(self, provider):
-            pass
+    return default
 
 
 class TaxiMeterApp(App):
     def build(self):
         self.is_running = False
         self.is_waiting = False
-        self.is_moving = False
         
-        # கடிகார நேர அடிப்படையிலான மாறிகள் (System Clock Timestamps)
         self.trip_start_ts = None
         self.accumulated_wait_sec = 0.0
         self.wait_start_ts = None
@@ -91,12 +67,8 @@ class TaxiMeterApp(App):
         self.wait_seconds = 0
         self.distance_km = 0.0
         
-        self.last_lat = None
-        self.last_lon = None
-        self.gps_lock_count = 0
-        self.loc_manager = None
-        self.loc_listener = None
         self.wake_lock = None
+        self.tone_gen = None
 
         self.val_base = 70.0
         self.base_km_limit = 1.5
@@ -105,9 +77,15 @@ class TaxiMeterApp(App):
         self.total_fare = self.val_base
         self.upi_id = "9698421798@kotak811"
 
+        if platform == 'android':
+            try:
+                self.tone_gen = ToneGenerator(AudioManager.STREAM_MUSIC, 85)
+            except Exception:
+                self.tone_gen = None
+
         main_layout = BoxLayout(orientation='vertical', padding=10, spacing=8)
 
-        # --- டிசைன் செய்யப்பட்ட தலைப்பு பேனர் ---
+        # தலைப்பு பேனர்
         header_banner = BoxLayout(
             orientation='horizontal',
             size_hint=(1, 0.14),
@@ -163,7 +141,7 @@ class TaxiMeterApp(App):
 
         main_layout.add_widget(header_banner)
 
-        # ரேட் கண்ட்ரோல் (4 காலம்கள்: BASE RS, MIN KM, PER KM, WAIT/MIN)
+        # ரேட் கண்ட்ரோல்
         settings_grid = GridLayout(cols=4, size_hint=(1, 0.14), spacing=4)
         minus_col = (0.85, 0.25, 0.2, 1)
         plus_col = (0.15, 0.55, 0.85, 1)
@@ -298,16 +276,56 @@ class TaxiMeterApp(App):
         self.pay_btn.bind(on_press=self.show_payment_options)
         main_layout.add_widget(self.pay_btn)
 
-        self.init_gps()
+        self.init_permissions_and_service()
         self.load_state()
         Clock.schedule_interval(self.update_timer, 0.5)
         return main_layout
+
+    def play_calc_sound(self, tone_type='click'):
+        if platform == 'android' and self.tone_gen is not None:
+            try:
+                if tone_type == 'start':
+                    self.tone_gen.startTone(ToneGenerator.TONE_PROP_ACK, 120)
+                elif tone_type == 'stop':
+                    self.tone_gen.startTone(ToneGenerator.TONE_PROP_NACK, 140)
+                else:
+                    self.tone_gen.startTone(ToneGenerator.TONE_PROP_BEEP, 45)
+            except Exception:
+                pass
+
+    def init_permissions_and_service(self):
+        if platform == 'android':
+            try:
+                from android.permissions import request_permissions, Permission
+                perms = [
+                    Permission.ACCESS_FINE_LOCATION,
+                    Permission.ACCESS_COARSE_LOCATION
+                ]
+                if hasattr(Permission, 'ACCESS_BACKGROUND_LOCATION'):
+                    perms.append(Permission.ACCESS_BACKGROUND_LOCATION)
+                if hasattr(Permission, 'POST_NOTIFICATIONS'):
+                    perms.append(Permission.POST_NOTIFICATIONS)
+                request_permissions(perms)
+            except Exception:
+                pass
+            self.start_bg_service()
+
+    def start_bg_service(self):
+        if platform == 'android':
+            try:
+                activity = PythonActivity.mActivity
+                pkg_name = activity.getPackageName()
+                ServiceClass = autoclass(f"{pkg_name}.ServiceGpsservice")
+                ServiceClass.start(activity, "")
+            except Exception as e:
+                self.gps_status_label.text = f"Svc Err: {str(e)[:22]}"
 
     def on_pause(self):
         self.save_state()
         return True
 
     def on_resume(self):
+        self.sync_from_bg_service()
         self.sync_clock_calculations()
         self.update_ui_labels()
 
@@ -339,117 +357,27 @@ class TaxiMeterApp(App):
             except Exception:
                 pass
 
-    def init_gps(self):
-        if platform == 'android':
-            try:
-                from android.permissions import request_permissions, Permission
-                request_permissions([Permission.ACCESS_FINE_LOCATION, Permission.ACCESS_COARSE_LOCATION])
-                activity = PythonActivity.mActivity
-                self.loc_manager = activity.getSystemService(Context.LOCATION_SERVICE)
-                self.loc_listener = AndroidLocationListener(self.on_gps_location)
-            except Exception as e:
-                self.gps_status_label.text = f"GPS Init Err: {str(e)[:20]}"
-
-    def start_android_gps(self):
-        if platform == 'android' and self.loc_manager and self.loc_listener:
-            self.gps_status_label.text = "GPS: Searching Satellites..."
-            try:
-                activity = PythonActivity.mActivity
-                def req_updates():
-                    try:
-                        self.loc_manager.requestLocationUpdates(
-                            LocationManager.GPS_PROVIDER, 1000, 0.0, self.loc_listener, Looper.getMainLooper()
-                        )
-                    except Exception:
-                        Clock.schedule_once(lambda dt: setattr(self.gps_status_label, 'text', "GPS: Provider Error"), 0)
-                activity.runOnUiThread(req_updates)
-            except Exception as e:
-                self.gps_status_label.text = f"GPS Err: {str(e)[:22]}"
-
-    def stop_android_gps(self):
-        if platform == 'android' and self.loc_manager and self.loc_listener:
-            try:
-                activity = PythonActivity.mActivity
-                def rem_updates():
-                    try:
-                        self.loc_manager.removeUpdates(self.loc_listener)
-                    except Exception:
-                        pass
-                activity.runOnUiThread(rem_updates)
-            except Exception:
-                pass
-        self.gps_status_label.text = "GPS: Stopped"
-
-    def on_gps_location(self, lat, lon, speed, has_spd, accuracy):
+    def sync_from_bg_service(self):
         if not self.is_running:
             return
+        live = load_json(LIVE_GPS_FILE, None)
+        if live is not None:
+            bg_km = live.get("distance_km", 0.0)
+            bg_move_ts = live.get("last_move_ts", None)
+            bg_status = live.get("status", "GPS: Active")
+            self.gps_status_label.text = bg_status
 
-        if lat is None or lon is None:
-            return
+            if bg_km > self.distance_km:
+                self.distance_km = bg_km
 
-        now_ts = time.time()
-        spd_kmh = speed * 3.6 if (has_spd and speed) else 0.0
-        state_txt = "MOVING" if spd_kmh >= 1.6 else "STOPPED"
-        
-        def update_status_lbl(dt):
-            self.gps_status_label.text = f"GPS: {state_txt} ({spd_kmh:.1f} km/h | Acc:{int(accuracy)}m)"
-        Clock.schedule_once(update_status_lbl, 0)
+            if bg_move_ts is not None and (self.last_gps_move_ts is None or bg_move_ts > self.last_gps_move_ts):
+                # வண்டி பின்னணியில் நகர்ந்திருந்தால் வெயிட்டிங் கடிகாரத்தைச் சரிசெய்தல்
+                if self.is_waiting and self.wait_start_ts is not None:
+                    self.accumulated_wait_sec += max(0.0, bg_move_ts - self.wait_start_ts)
+                    self.wait_start_ts = None
+                    self.is_waiting = False
+                self.last_gps_move_ts = bg_move_ts
 
-        if accuracy is not None and accuracy > 25.0:
-            return
-
-        if self.gps_lock_count == 0 or self.last_lat is None:
-            self.last_lat = lat
-            self.last_lon = lon
-            self.gps_lock_count = 1
-            return
-
-        dist = self.calculate_distance(self.last_lat, self.last_lon, lat, lon)
-
-        is_actually_moving = False
-        if has_spd:
-            if speed >= 0.45 and 0.0015 <= dist <= 0.300:
-                is_actually_moving = True
-        else:
-            if 0.006 <= dist <= 0.300:
-                is_actually_moving = True
-
-        if is_actually_moving:
-            # வண்டி நகரத் தொடங்கியதும், அதுவரை நின்றிருந்த வெயிட்டிங் நேரத்தைக் கடிகாரப்படி சேமித்தல்
-            if self.is_waiting and self.wait_start_ts is not None:
-                self.accumulated_wait_sec += max(0.0, now_ts - self.wait_start_ts)
-                self.wait_start_ts = None
-                self.is_waiting = False
-
-            self.distance_km += dist
-            self.is_moving = True
-            self.last_gps_move_ts = now_ts
-            self.last_lat = lat
-            self.last_lon = lon
-            self.sync_clock_calculations()
-            self.save_state()
-            Clock.schedule_once(lambda dt: self.update_ui_labels(), 0)
-        else:
-            if spd_kmh < 1.0:
-                self.last_lat = lat
-                self.last_lon = lon
-                # வண்டி நின்றவுடன் வெயிட்டிங் கடிகாரத்தை உடனே ஸ்டார்ட் செய்தல்
-                if not self.is_waiting:
-                    self.is_waiting = True
-                    self.wait_start_ts = now_ts
-                    self.save_state()
-
-    def calculate_distance(self, lat1, lon1, lat2, lon2):
-        r = 6371.0
-        d_lat = math.radians(lat2 - lat1)
-        d_lon = math.radians(lon2 - lon1)
-        a = (math.sin(d_lat / 2) ** 2 +
-             math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) *
-             math.sin(d_lon / 2) ** 2)
-        c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
-        return r * c
-
-    # சிஸ்டம் கடிகாரத்தை வைத்துத் துல்லியமான Trip Time, Wait Time மற்றும் Fare கணக்கிடும் பகுதி
     def sync_clock_calculations(self):
         if not self.is_running or self.trip_start_ts is None:
             return
@@ -457,9 +385,8 @@ class TaxiMeterApp(App):
         now_ts = time.time()
         self.trip_seconds = int(max(0.0, now_ts - self.trip_start_ts))
 
-        # வண்டி 2 வினாடிகளுக்கு மேல் நகரவில்லை என்றால் கடிகாரப்படி வெயிட்டிங் கணக்கிடுதல்
         if not self.is_waiting:
-            if self.last_gps_move_ts is None or (now_ts - self.last_gps_move_ts) >= 2.0:
+            if self.last_gps_move_ts is None or (now_ts - self.last_gps_move_ts) >= 2.5:
                 self.is_waiting = True
                 self.wait_start_ts = self.last_gps_move_ts if self.last_gps_move_ts else now_ts
 
@@ -471,6 +398,7 @@ class TaxiMeterApp(App):
         self.recalculate_fare()
 
     def open_keypad(self, target):
+        self.play_calc_sound('click')
         self.kp_target = target
         self.kp_text = ""
 
@@ -500,6 +428,7 @@ class TaxiMeterApp(App):
         self.kp_pop.open()
 
     def kp_press(self, inst):
+        self.play_calc_sound('click')
         v = inst.text
         if v == 'C':
             self.kp_text = ""
@@ -510,6 +439,7 @@ class TaxiMeterApp(App):
         self.kp_screen.text = self.kp_text if self.kp_text else "0"
 
     def kp_save(self, inst):
+        self.play_calc_sound('start')
         if self.kp_text:
             try:
                 num = float(self.kp_text)
@@ -533,6 +463,7 @@ class TaxiMeterApp(App):
         self.kp_pop.dismiss()
 
     def adjust_rate(self, kind, step):
+        self.play_calc_sound('click')
         if kind == 'base':
             self.val_base = max(0.0, self.val_base + step)
             self.b_btn.text = str(int(self.val_base)) if self.val_base.is_integer() else f"{self.val_base:.1f}"
@@ -552,6 +483,7 @@ class TaxiMeterApp(App):
     def toggle_meter(self, instance):
         now_ts = time.time()
         if not self.is_running:
+            self.play_calc_sound('start')
             self.is_running = True
             self.trip_start_ts = now_ts
             self.accumulated_wait_sec = 0.0
@@ -559,16 +491,15 @@ class TaxiMeterApp(App):
             self.is_waiting = True
             self.last_gps_move_ts = None
             
-            self.last_lat = None
-            self.last_lon = None
-            self.gps_lock_count = 0
-            
             self.start_btn.text = "STOP"
             self.start_btn.background_color = (0.9, 0.2, 0.2, 1)
             self.set_screen_and_cpu_wake(True)
-            self.start_android_gps()
+            self.start_bg_service()
+            save_json_atomic(CTRL_FILE, {"running": True, "distance_km": self.distance_km, "reset": False})
             self.save_state()
         else:
+            self.play_calc_sound('stop')
+            self.sync_from_bg_service()
             self.sync_clock_calculations()
             if self.is_waiting and self.wait_start_ts is not None:
                 self.accumulated_wait_sec += max(0.0, now_ts - self.wait_start_ts)
@@ -576,17 +507,18 @@ class TaxiMeterApp(App):
             
             self.is_running = False
             self.is_waiting = False
-            self.is_moving = False
             self.start_btn.text = "START"
             self.start_btn.background_color = (0.15, 0.68, 0.38, 1)
             self.wait_btn.text = "AUTO WAIT"
             self.wait_btn.background_color = (0.85, 0.5, 0.1, 1)
+            self.gps_status_label.text = "GPS: Stopped"
             self.set_screen_and_cpu_wake(False)
-            self.stop_android_gps()
+            save_json_atomic(CTRL_FILE, {"running": False, "distance_km": self.distance_km, "reset": False})
             self.save_state()
             self.show_payment_options(None)
 
     def toggle_waiting(self, instance):
+        self.play_calc_sound('click')
         if self.is_running:
             now_ts = time.time()
             if not self.is_waiting:
@@ -605,9 +537,9 @@ class TaxiMeterApp(App):
             self.save_state()
 
     def reset_meter(self, instance):
+        self.play_calc_sound('stop')
         self.is_running = False
         self.is_waiting = False
-        self.is_moving = False
         self.trip_start_ts = None
         self.accumulated_wait_sec = 0.0
         self.wait_start_ts = None
@@ -616,12 +548,10 @@ class TaxiMeterApp(App):
         self.trip_seconds = 0
         self.wait_seconds = 0
         self.distance_km = 0.0
-        self.last_lat = None
-        self.last_lon = None
-        self.gps_lock_count = 0
 
         self.set_screen_and_cpu_wake(False)
-        self.stop_android_gps()
+        save_json_atomic(CTRL_FILE, {"running": False, "distance_km": 0.0, "reset": True})
+        save_json_atomic(LIVE_GPS_FILE, {"distance_km": 0.0, "last_move_ts": None, "status": "GPS: Ready (Press START)"})
 
         self.start_btn.text = "START"
         self.start_btn.background_color = (0.15, 0.68, 0.38, 1)
@@ -669,6 +599,7 @@ class TaxiMeterApp(App):
         self.clock_display.text = now.strftime("%d-%m-%Y | %I:%M:%S %p")
 
         if self.is_running:
+            self.sync_from_bg_service()
             self.sync_clock_calculations()
             self.update_ui_labels()
             if self.trip_seconds % 3 == 0:
@@ -691,49 +622,42 @@ class TaxiMeterApp(App):
             'val_km': self.val_km,
             'val_wait': self.val_wait
         }
-        try:
-            with open(STATE_FILE, 'w') as f:
-                json.dump(data, f)
-        except Exception:
-            pass
+        save_json_atomic(STATE_FILE, data)
 
     def load_state(self):
-        if os.path.exists(STATE_FILE):
-            try:
-                with open(STATE_FILE, 'r') as f:
-                    data = json.load(f)
-                self.is_running = data.get('is_running', False)
-                self.is_waiting = data.get('is_waiting', False)
-                self.trip_start_ts = data.get('trip_start_ts', None)
-                self.accumulated_wait_sec = data.get('accumulated_wait_sec', 0.0)
-                self.wait_start_ts = data.get('wait_start_ts', None)
-                self.last_gps_move_ts = data.get('last_gps_move_ts', None)
-                
-                self.trip_seconds = data.get('trip_seconds', 0)
-                self.wait_seconds = data.get('wait_seconds', 0)
-                self.distance_km = data.get('distance_km', 0.0)
-                self.total_fare = data.get('total_fare', self.val_base)
-                self.val_base = data.get('val_base', 70.0)
-                self.base_km_limit = data.get('base_km_limit', 1.5)
-                self.val_km = data.get('val_km', 25.0)
-                self.val_wait = data.get('val_wait', 1.8)
+        data = load_json(STATE_FILE, None)
+        if data is not None:
+            self.is_running = data.get('is_running', False)
+            self.is_waiting = data.get('is_waiting', False)
+            self.trip_start_ts = data.get('trip_start_ts', None)
+            self.accumulated_wait_sec = data.get('accumulated_wait_sec', 0.0)
+            self.wait_start_ts = data.get('wait_start_ts', None)
+            self.last_gps_move_ts = data.get('last_gps_move_ts', None)
+            
+            self.trip_seconds = data.get('trip_seconds', 0)
+            self.wait_seconds = data.get('wait_seconds', 0)
+            self.distance_km = data.get('distance_km', 0.0)
+            self.total_fare = data.get('total_fare', self.val_base)
+            self.val_base = data.get('val_base', 70.0)
+            self.base_km_limit = data.get('base_km_limit', 1.5)
+            self.val_km = data.get('val_km', 25.0)
+            self.val_wait = data.get('val_wait', 1.8)
 
-                self.b_btn.text = str(int(self.val_base))
-                self.mkm_btn.text = f"{self.base_km_limit:.1f}"
-                self.km_btn.text = str(int(self.val_km))
-                self.w_btn.text = f"{self.val_wait:.1f}"
+            self.b_btn.text = str(int(self.val_base))
+            self.mkm_btn.text = f"{self.base_km_limit:.1f}"
+            self.km_btn.text = str(int(self.val_km))
+            self.w_btn.text = f"{self.val_wait:.1f}"
 
-                if self.is_running:
-                    # ஆப்பை முழுமையாக Close செய்து மீண்டும் திறந்தாலும் கடிகார நேரப்படி உடனே கணக்கிடுதல்
-                    self.sync_clock_calculations()
-                    self.start_btn.text = "STOP"
-                    self.start_btn.background_color = (0.9, 0.2, 0.2, 1)
-                    self.set_screen_and_cpu_wake(True)
-                    self.start_android_gps()
+            if self.is_running:
+                self.start_bg_service()
+                save_json_atomic(CTRL_FILE, {"running": True, "distance_km": self.distance_km, "reset": False})
+                self.sync_from_bg_service()
+                self.sync_clock_calculations()
+                self.start_btn.text = "STOP"
+                self.start_btn.background_color = (0.9, 0.2, 0.2, 1)
+                self.set_screen_and_cpu_wake(True)
 
-                self.update_ui_labels()
-            except Exception:
-                pass
+            self.update_ui_labels()
 
     def get_bill_summary_text(self):
         extra_km = max(0.0, self.distance_km - self.base_km_limit)
@@ -756,6 +680,8 @@ class TaxiMeterApp(App):
         return bill
 
     def show_payment_options(self, instance):
+        if instance is not None:
+            self.play_calc_sound('click')
         bill_text = self.get_bill_summary_text()
 
         box = BoxLayout(orientation='vertical', padding=12, spacing=8)
@@ -787,26 +713,33 @@ class TaxiMeterApp(App):
         box.add_widget(row2)
 
         self.pay_pop = Popup(title="Trip Bill & Payment", content=box, size_hint=(0.92, 0.65))
-        close_btn.bind(on_press=self.pay_pop.dismiss)
+        close_btn.bind(on_press=self.close_pay_pop)
         self.pay_pop.open()
 
+    def close_pay_pop(self, inst):
+        self.play_calc_sound('click')
+        self.pay_pop.dismiss()
+
     def share_receipt(self, inst):
+        self.play_calc_sound('click')
         bill = self.get_bill_summary_text()
         encoded = urllib.parse.quote(bill)
         url = f"https://api.whatsapp.com/send?text={encoded}"
         webbrowser.open(url)
 
     def pay_cash(self, inst):
+        self.play_calc_sound('start')
         self.pay_pop.dismiss()
         box = BoxLayout(orientation='vertical', padding=15, spacing=10)
         box.add_widget(Label(text=f"Cash Collected: Rs. {self.total_fare:.2f}\nTrip Finished!", font_size='18sp', bold=True, halign='center', color=(0.1, 0.1, 0.1, 1)))
         ok = Button(text="DONE", font_size='16sp', bold=True, size_hint=(1, 0.35), background_normal='', background_color=(0.15, 0.68, 0.38, 1))
         box.add_widget(ok)
         p = Popup(title="Cash Mode", content=box, size_hint=(0.85, 0.35))
-        ok.bind(on_press=p.dismiss)
+        ok.bind(on_press=lambda x: (self.play_calc_sound('click'), p.dismiss()))
         p.open()
 
     def show_qr(self, inst):
+        self.play_calc_sound('click')
         if hasattr(self, 'pay_pop'):
             self.pay_pop.dismiss()
 
@@ -845,7 +778,7 @@ class TaxiMeterApp(App):
         box.add_widget(close_btn)
 
         pop = Popup(title="Scan UPI QR", content=box, size_hint=(0.9, 0.75))
-        close_btn.bind(on_press=pop.dismiss)
+        close_btn.bind(on_press=lambda x: (self.play_calc_sound('click'), pop.dismiss()))
         pop.open()
 
 if __name__ == '__main__':
