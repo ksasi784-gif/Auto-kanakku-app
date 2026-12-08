@@ -1,13 +1,13 @@
-name: Build Android APK
+name: Build APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ "main" ]
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout Code
@@ -27,26 +27,23 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y git zip unzip autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev automake autopoint
+          sudo apt-get install -y git zip unzip openjdk-17-jdk python3-pip autoconf libtool pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev
 
       - name: Install Python Dependencies
         run: |
-          pip install --upgrade "pip<24.0" "setuptools<69.0.0" wheel
-          pip install "cython<3.0.0"
-          pip install buildozer
+          pip install --upgrade pip
+          pip install buildozer cython==0.29.33 virtualenv
 
-      - name: Build with Buildozer      - name: Install Android Build Tools 34.0.0
+      - name: Install Android Build Tools 34.0.0
         run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "build-tools;34.0.0" || yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager "build-tools;34.0.0"
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "build-tools;34.0.0"
 
+      - name: Build with Buildozer
         run: |
-          buildozer -v android debug
+          yes | buildozer -v android debug
 
       - name: Upload APK
-        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: AutoKanakku-Artifacts
-          path: |
-            bin/*.apk
-            .buildozer/android/platform/build-*/build/logs/
+          name: Tamilan-Auto-Meter-APK
+          path: bin/*.apk
