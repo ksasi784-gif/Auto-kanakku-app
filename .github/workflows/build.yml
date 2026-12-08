@@ -34,15 +34,17 @@ jobs:
           pip install --upgrade pip
           pip install buildozer cython==0.29.33 virtualenv
 
-      - name: Setup Android SDK & Build Tools 34.0.0
+      - name: Setup Android SDK & Build Tools
         run: |
-          mkdir -p ~/.buildozer/android/platform/android-sdk
-          cp -rn $ANDROID_HOME/cmdline-tools ~/.buildozer/android/platform/android-sdk/
-          mkdir -p ~/.buildozer/android/platform/android-sdk/tools/bin
-          ln -sfn ~/.buildozer/android/platform/android-sdk/cmdline-tools/latest/bin/sdkmanager ~/.buildozer/android/platform/android-sdk/tools/bin/sdkmanager
-          ln -sfn ~/.buildozer/android/platform/android-sdk/cmdline-tools/latest/bin/avdmanager ~/.buildozer/android/platform/android-sdk/tools/bin/avdmanager
-          yes | ~/.buildozer/android/platform/android-sdk/tools/bin/sdkmanager --sdk_root=$HOME/.buildozer/android/platform/android-sdk "platform-tools" "platforms;android-33" "build-tools;34.0.0"
-          ln -sfn ~/.buildozer/android/platform/android-sdk/build-tools/34.0.0 ~/.buildozer/android/platform/android-sdk/build-tools/36.0.0-rc1
+          SDK_DIR="$HOME/.buildozer/android/platform/android-sdk"
+          mkdir -p "$SDK_DIR"
+          cp -rn "$ANDROID_HOME/cmdline-tools" "$SDK_DIR/"
+          mkdir -p "$SDK_DIR/tools/bin"
+          ln -sfn "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "$SDK_DIR/tools/bin/sdkmanager"
+          ln -sfn "$SDK_DIR/cmdline-tools/latest/bin/avdmanager" "$SDK_DIR/tools/bin/avdmanager"
+          yes | "$SDK_DIR/tools/bin/sdkmanager" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-33" "build-tools;34.0.0"
+          cp -r "$SDK_DIR/build-tools/34.0.0" "$SDK_DIR/build-tools/38.0.0rc1"
+          sed -i 's/34.0.0/38.0.0rc1/g' "$SDK_DIR/build-tools/38.0.0rc1/package.xml"
 
       - name: Build with Buildozer
         run: |
