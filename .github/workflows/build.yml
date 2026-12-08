@@ -36,10 +36,13 @@ jobs:
 
       - name: Setup Android SDK & Build Tools 34.0.0
         run: |
-          mkdir -p ~/.buildozer/android/platform
-          ln -sfn $ANDROID_HOME ~/.buildozer/android/platform/android-sdk
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "build-tools;34.0.0" "platforms;android-33"
-          ln -sfn $ANDROID_HOME/build-tools/34.0.0 $ANDROID_HOME/build-tools/36.0.0-rc1
+          mkdir -p ~/.buildozer/android/platform/android-sdk
+          cp -rn $ANDROID_HOME/cmdline-tools ~/.buildozer/android/platform/android-sdk/
+          mkdir -p ~/.buildozer/android/platform/android-sdk/tools/bin
+          ln -sfn ~/.buildozer/android/platform/android-sdk/cmdline-tools/latest/bin/sdkmanager ~/.buildozer/android/platform/android-sdk/tools/bin/sdkmanager
+          ln -sfn ~/.buildozer/android/platform/android-sdk/cmdline-tools/latest/bin/avdmanager ~/.buildozer/android/platform/android-sdk/tools/bin/avdmanager
+          yes | ~/.buildozer/android/platform/android-sdk/tools/bin/sdkmanager --sdk_root=$HOME/.buildozer/android/platform/android-sdk "platform-tools" "platforms;android-33" "build-tools;34.0.0"
+          ln -sfn ~/.buildozer/android/platform/android-sdk/build-tools/34.0.0 ~/.buildozer/android/platform/android-sdk/build-tools/36.0.0-rc1
 
       - name: Build with Buildozer
         run: |
