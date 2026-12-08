@@ -14,9 +14,11 @@ android.archs = arm64-v8a
 android.api = 33
 android.minapi = 21
 android.ndk = 25b
+android.build_tools_version = 34.0.0
 android.accept_sdk_license = True
 android.permissions = INTERNET, ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION, ACCESS_BACKGROUND_LOCATION, FOREGROUND_SERVICE, FOREGROUND_SERVICE_LOCATION, WAKE_LOCK, POST_NOTIFICATIONS
 
 [buildozer]
 log_level = 2
 warn_on_root = 1
+ 
