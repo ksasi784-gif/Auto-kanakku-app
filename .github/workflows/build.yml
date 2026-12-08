@@ -35,7 +35,10 @@ jobs:
           pip install "cython<3.0.0"
           pip install buildozer
 
-      - name: Build with Buildozer
+      - name: Build with Buildozer      - name: Install Android Build Tools 34.0.0
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "build-tools;34.0.0" || yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager "build-tools;34.0.0"
+
         run: |
           buildozer -v android debug
 
