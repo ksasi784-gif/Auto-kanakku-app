@@ -6,7 +6,7 @@ source.dir = .
 source.include_exts = py,png,jpg,kv,atlas,ttf
 version = 0.1
 icon.filename = icon.png
-requirements = python3,kivy,qrcode,pillow,pyjnius,fpdf==1.7.2
+requirements = python3,kivy,qrcode,pillow,pyjnius
 services = Gpsservice:service.py:foreground
 orientation = portrait
 fullscreen = 0
