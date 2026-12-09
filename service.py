@@ -87,6 +87,10 @@ class BackgroundGpsTracker:
         self.loc_manager = self.service.getSystemService(Context.LOCATION_SERVICE)
         self.listener = ServiceLocationListener(self)
         self.is_tracking = False
+        self.start_lat = None
+        self.start_lon = None
+        self.curr_lat = None
+        self.curr_lon = None
         self.last_lat = None
         self.last_lon = None
         self.lock_count = 0
@@ -107,7 +111,7 @@ class BackgroundGpsTracker:
                 builder = NotificationBuilder(self.service)
 
             builder.setContentTitle("Tamilan Auto Meter")
-            builder.setContentText("பின்னணியில் GPS கண்காணிப்பு இயங்குகிறது...")
+            builder.setContentText("Background GPS Tracking Active...")
             builder.setSmallIcon(self.service.getApplicationInfo().icon)
             builder.setOngoing(True)
             notif = builder.build()
@@ -142,6 +146,12 @@ class BackgroundGpsTracker:
         spd_kmh = speed * 3.6 if (has_spd and speed) else 0.0
         state_txt = "MOVING" if spd_kmh >= 1.6 else "STOPPED"
         status_msg = f"GPS: {state_txt} ({spd_kmh:.1f} km/h | Acc:{int(accuracy)}m)"
+
+        self.curr_lat = lat
+        self.curr_lon = lon
+        if self.start_lat is None:
+            self.start_lat = lat
+            self.start_lon = lon
 
         if accuracy is not None and accuracy > 25.0:
             self.write_live(status_msg)
@@ -180,6 +190,10 @@ class BackgroundGpsTracker:
             "distance_km": self.distance_km,
             "last_move_ts": self.last_move_ts,
             "status": status_msg,
+            "start_lat": self.start_lat,
+            "start_lon": self.start_lon,
+            "curr_lat": self.curr_lat,
+            "curr_lon": self.curr_lon,
             "updated_ts": time.time()
         })
 
@@ -187,6 +201,10 @@ class BackgroundGpsTracker:
         if not self.is_tracking:
             self.is_tracking = True
             self.distance_km = initial_km
+            self.start_lat = None
+            self.start_lon = None
+            self.curr_lat = None
+            self.curr_lon = None
             self.last_lat = None
             self.last_lon = None
             self.lock_count = 0
@@ -220,6 +238,10 @@ class BackgroundGpsTracker:
                 if ctrl.get("reset", False):
                     self.distance_km = 0.0
                     self.last_move_ts = None
+                    self.start_lat = None
+                    self.start_lon = None
+                    self.curr_lat = None
+                    self.curr_lon = None
                     self.write_live("GPS: Ready (Press START)")
             time.sleep(1.0)
 
