@@ -32,7 +32,7 @@ jobs:
       - name: Install Python Dependencies
         run: |
           python -m pip install --upgrade "pip<24.1" "setuptools==69.5.1" "wheel<0.44.0" "cython==0.29.36"
-          python -m pip install git+https://github.com/kivy/buildozer.git@master virtualenv
+          python -m pip install git+https://github.com/kivy/buildozer.git@master git+https://github.com/kivy/python-for-android.git@develop virtualenv
 
       - name: Setup Android SDK & Build Tools
         run: |
@@ -48,7 +48,15 @@ jobs:
 
       - name: Build with Buildozer
         run: |
+          set +e
           yes | buildozer -v android debug
+          EXIT_CODE=$?
+          if [ $EXIT_CODE -ne 0 ]; then
+            echo "=== EXACT P4A TRACEBACK ==="
+            cd .buildozer/android/platform/python-for-android
+            python -m pythonforandroid.toolchain create --dist_name=tamilanautometer --bootstrap=sdl2 --requirements=python3,kivy,qrcode,pillow,pyjnius --arch=arm64-v8a --copy-libs --color=always --storage-dir="$GITHUB_WORKSPACE/.buildozer/android/platform/build-arm64-v8a" --ndk-api=21 --ignore-setup-py --debug
+            exit 1
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
