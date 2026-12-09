@@ -16,7 +16,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.9'
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -31,8 +31,8 @@ jobs:
 
       - name: Install Python Dependencies
         run: |
-          pip install "pip<24.1" "setuptools<70.0.0" "wheel<0.44.0" "cython==0.29.36"
-          pip install buildozer virtualenv
+          python -m pip install --upgrade "pip<24.1" "setuptools==69.5.1" "wheel<0.44.0" "cython==0.29.36"
+          python -m pip install buildozer virtualenv
 
       - name: Setup Android SDK & Build Tools
         run: |
