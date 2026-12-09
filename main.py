@@ -2,10 +2,13 @@ import os
 import json
 import math
 import time
+import random
 import datetime
 import urllib.parse
+import urllib.request
 import webbrowser
 import qrcode
+from fpdf import FPDF
 from kivy.app import App
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.gridlayout import GridLayout
@@ -23,14 +26,20 @@ Window.clearcolor = (1, 1, 1, 1)
 STATE_FILE = "meter_state.json"
 CTRL_FILE = "meter_ctrl.json"
 LIVE_GPS_FILE = "gps_live.json"
+HISTORY_FILE = "bill_history.json"
 
 if platform == 'android':
-    from jnius import autoclass
+    from jnius import autoclass, cast
     PythonActivity = autoclass('org.kivy.android.PythonActivity')
     Context = autoclass('android.content.Context')
     PowerManager = autoclass('android.os.PowerManager')
     ToneGenerator = autoclass('android.media.ToneGenerator')
     AudioManager = autoclass('android.media.AudioManager')
+    Intent = autoclass('android.content.Intent')
+    File = autoclass('java.io.File')
+    StrictMode = autoclass('android.os.StrictMode')
+    VmPolicyBuilder = autoclass('android.os.StrictMode$VmPolicy$Builder')
+    Uri = autoclass('android.net.Uri')
 
 
 def save_json_atomic(filepath, data):
@@ -53,12 +62,36 @@ def load_json(filepath, default):
     return default
 
 
+def resolve_address(lat, lon):
+    if lat is None or lon is None:
+        return "Madurai, Tamil Nadu, India"
+    try:
+        url = f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat:.6f}&lon={lon:.6f}"
+        req = urllib.request.Request(url, headers={"User-Agent": "TamilanAutoMeter/1.0"})
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if data and "display_name" in data:
+                return data["display_name"]
+    except Exception:
+        pass
+    return f"GPS: {lat:.5f}, {lon:.5f} (Madurai)"
+
+
 class TaxiMeterApp(App):
     def build(self):
         self.is_running = False
         self.is_waiting = False
         
+        self.trip_id = str(random.randint(100000, 999999))
         self.trip_start_ts = None
+        self.pickup_time_str = ""
+        self.dropoff_time_str = ""
+        self.start_lat = None
+        self.start_lon = None
+        self.curr_lat = None
+        self.curr_lon = None
+        self.payment_mode = "Cash"
+
         self.accumulated_wait_sec = 0.0
         self.wait_start_ts = None
         self.last_gps_move_ts = None
@@ -80,12 +113,14 @@ class TaxiMeterApp(App):
         if platform == 'android':
             try:
                 self.tone_gen = ToneGenerator(AudioManager.STREAM_MUSIC, 85)
+                builder = VmPolicyBuilder()
+                StrictMode.setVmPolicy(builder.build())
             except Exception:
-                self.tone_gen = None
+                pass
 
         main_layout = BoxLayout(orientation='vertical', padding=10, spacing=8)
 
-        # தலைப்பு பேனர்
+        # Header Banner
         header_banner = BoxLayout(
             orientation='horizontal',
             size_hint=(1, 0.14),
@@ -141,7 +176,7 @@ class TaxiMeterApp(App):
 
         main_layout.add_widget(header_banner)
 
-        # ரேட் கண்ட்ரோல்
+        # Rate Controls
         settings_grid = GridLayout(cols=4, size_hint=(1, 0.14), spacing=4)
         minus_col = (0.85, 0.25, 0.2, 1)
         plus_col = (0.15, 0.55, 0.85, 1)
@@ -212,7 +247,7 @@ class TaxiMeterApp(App):
         settings_grid.add_widget(w_box)
         main_layout.add_widget(settings_grid)
 
-        # மொத்தக் கட்டணம்
+        # Total Fare
         fare_box = BoxLayout(orientation='vertical', size_hint=(1, 0.21))
         fare_box.add_widget(Label(text="TOTAL FARE", font_size='15sp', bold=True, color=(0.3, 0.3, 0.3, 1)))
         self.fare_display = Label(
@@ -224,7 +259,7 @@ class TaxiMeterApp(App):
         fare_box.add_widget(self.fare_display)
         main_layout.add_widget(fare_box)
 
-        # அளவீடுகள்
+        # Metrics
         metrics_grid = GridLayout(cols=3, size_hint=(1, 0.15), spacing=5)
 
         d_sub = BoxLayout(orientation='vertical')
@@ -247,7 +282,7 @@ class TaxiMeterApp(App):
         metrics_grid.add_widget(w_sub)
         main_layout.add_widget(metrics_grid)
 
-        # பொத்தான்கள்
+        # Control Buttons
         btn_layout = BoxLayout(orientation='horizontal', size_hint=(1, 0.12), spacing=8)
 
         self.start_btn = Button(text="START", font_size='18sp', bold=True, background_normal='', background_color=(0.15, 0.68, 0.38, 1))
@@ -264,17 +299,32 @@ class TaxiMeterApp(App):
         btn_layout.add_widget(self.reset_btn)
         main_layout.add_widget(btn_layout)
 
-        # பில் மற்றும் கட்டண முறை
+        # Bottom Row: BILL & PDF / QR + HISTORY (3)
+        bottom_row = BoxLayout(orientation='horizontal', size_hint=(1, 0.12), spacing=8)
+
         self.pay_btn = Button(
-            text="VIEW BILL & PAYMENT (SHARE / QR)",
-            font_size='16sp',
+            text="BILL & PDF / QR",
+            font_size='15sp',
             bold=True,
-            size_hint=(1, 0.12),
+            size_hint=(0.62, 1),
             background_normal='',
             background_color=(0.2, 0.5, 0.9, 1)
         )
         self.pay_btn.bind(on_press=self.show_payment_options)
-        main_layout.add_widget(self.pay_btn)
+
+        self.hist_btn = Button(
+            text="HISTORY (3)",
+            font_size='14sp',
+            bold=True,
+            size_hint=(0.38, 1),
+            background_normal='',
+            background_color=(0.35, 0.25, 0.65, 1)
+        )
+        self.hist_btn.bind(on_press=self.show_bill_history)
+
+        bottom_row.add_widget(self.pay_btn)
+        bottom_row.add_widget(self.hist_btn)
+        main_layout.add_widget(bottom_row)
 
         self.init_permissions_and_service()
         self.load_state()
@@ -367,11 +417,17 @@ class TaxiMeterApp(App):
             bg_status = live.get("status", "GPS: Active")
             self.gps_status_label.text = bg_status
 
+            if self.start_lat is None and live.get("start_lat") is not None:
+                self.start_lat = live.get("start_lat")
+                self.start_lon = live.get("start_lon")
+            if live.get("curr_lat") is not None:
+                self.curr_lat = live.get("curr_lat")
+                self.curr_lon = live.get("curr_lon")
+
             if bg_km > self.distance_km:
                 self.distance_km = bg_km
 
             if bg_move_ts is not None and (self.last_gps_move_ts is None or bg_move_ts > self.last_gps_move_ts):
-                # வண்டி பின்னணியில் நகர்ந்திருந்தால் வெயிட்டிங் கடிகாரத்தைச் சரிசெய்தல்
                 if self.is_waiting and self.wait_start_ts is not None:
                     self.accumulated_wait_sec += max(0.0, bg_move_ts - self.wait_start_ts)
                     self.wait_start_ts = None
@@ -482,10 +538,20 @@ class TaxiMeterApp(App):
 
     def toggle_meter(self, instance):
         now_ts = time.time()
+        now_dt = datetime.datetime.now()
         if not self.is_running:
             self.play_calc_sound('start')
             self.is_running = True
+            self.trip_id = str(random.randint(100000, 999999))
             self.trip_start_ts = now_ts
+            self.pickup_time_str = now_dt.strftime("%A, %d %B %Y at %I:%M %p")
+            self.dropoff_time_str = ""
+            self.start_lat = None
+            self.start_lon = None
+            self.curr_lat = None
+            self.curr_lon = None
+            self.payment_mode = "Cash"
+
             self.accumulated_wait_sec = 0.0
             self.wait_start_ts = now_ts
             self.is_waiting = True
@@ -505,6 +571,7 @@ class TaxiMeterApp(App):
                 self.accumulated_wait_sec += max(0.0, now_ts - self.wait_start_ts)
                 self.wait_start_ts = None
             
+            self.dropoff_time_str = now_dt.strftime("%A, %d %B %Y at %I:%M %p")
             self.is_running = False
             self.is_waiting = False
             self.start_btn.text = "START"
@@ -514,6 +581,9 @@ class TaxiMeterApp(App):
             self.gps_status_label.text = "GPS: Stopped"
             self.set_screen_and_cpu_wake(False)
             save_json_atomic(CTRL_FILE, {"running": False, "distance_km": self.distance_km, "reset": False})
+            
+            bill_record = self.build_current_bill_record()
+            self.save_to_history(bill_record)
             self.save_state()
             self.show_payment_options(None)
 
@@ -609,7 +679,15 @@ class TaxiMeterApp(App):
         data = {
             'is_running': self.is_running,
             'is_waiting': self.is_waiting,
+            'trip_id': self.trip_id,
             'trip_start_ts': self.trip_start_ts,
+            'pickup_time_str': self.pickup_time_str,
+            'dropoff_time_str': self.dropoff_time_str,
+            'start_lat': self.start_lat,
+            'start_lon': self.start_lon,
+            'curr_lat': self.curr_lat,
+            'curr_lon': self.curr_lon,
+            'payment_mode': self.payment_mode,
             'accumulated_wait_sec': self.accumulated_wait_sec,
             'wait_start_ts': self.wait_start_ts,
             'last_gps_move_ts': self.last_gps_move_ts,
@@ -629,7 +707,15 @@ class TaxiMeterApp(App):
         if data is not None:
             self.is_running = data.get('is_running', False)
             self.is_waiting = data.get('is_waiting', False)
+            self.trip_id = data.get('trip_id', str(random.randint(100000, 999999)))
             self.trip_start_ts = data.get('trip_start_ts', None)
+            self.pickup_time_str = data.get('pickup_time_str', "")
+            self.dropoff_time_str = data.get('dropoff_time_str', "")
+            self.start_lat = data.get('start_lat', None)
+            self.start_lon = data.get('start_lon', None)
+            self.curr_lat = data.get('curr_lat', None)
+            self.curr_lon = data.get('curr_lon', None)
+            self.payment_mode = data.get('payment_mode', "Cash")
             self.accumulated_wait_sec = data.get('accumulated_wait_sec', 0.0)
             self.wait_start_ts = data.get('wait_start_ts', None)
             self.last_gps_move_ts = data.get('last_gps_move_ts', None)
@@ -659,44 +745,265 @@ class TaxiMeterApp(App):
 
             self.update_ui_labels()
 
-    def get_bill_summary_text(self):
+    def build_current_bill_record(self):
         extra_km = max(0.0, self.distance_km - self.base_km_limit)
-        km_cost = extra_km * self.val_km
-        wait_cost = (self.wait_seconds / 60.0) * self.val_wait
-        now_time = datetime.datetime.now().strftime("%d-%m-%Y %I:%M %p")
+        dist_fare = self.val_base + (extra_km * self.val_km)
+        wait_fare = (self.wait_seconds / 60.0) * self.val_wait
+        now_str = datetime.datetime.now().strftime("%A, %d %B %Y at %I:%M %p")
+        p_time = self.pickup_time_str if self.pickup_time_str else now_str
+        d_time = self.dropoff_time_str if self.dropoff_time_str else now_str
 
-        bill = (
-            f"--- TAMILAN AUTO RECEIPT ---\n"
-            f"Date & Time: {now_time}\n"
-            f"Total Distance: {self.distance_km:.2f} KM\n"
-            f"Base Fare ({self.base_km_limit:.1f} KM): Rs. {self.val_base:.2f}\n"
-            f"Extra KM ({extra_km:.2f} KM @ Rs.{self.val_km}/KM): Rs. {km_cost:.2f}\n"
-            f"Waiting Time ({self.wait_seconds//60}m {self.wait_seconds%60}s): Rs. {wait_cost:.2f}\n"
-            f"---------------------------\n"
-            f"TOTAL FARE: Rs. {self.total_fare:.2f}\n"
-            f"UPI: {self.upi_id}\n"
-            f"Thank You! Safe Journey!"
+        return {
+            "trip_id": self.trip_id,
+            "short_date": datetime.datetime.now().strftime("%d-%m-%Y %I:%M %p"),
+            "distance_km": round(self.distance_km, 2),
+            "dist_fare": round(dist_fare, 2),
+            "wait_min": max(0, int(round(self.wait_seconds / 60.0))),
+            "wait_sec": self.wait_seconds,
+            "wait_fare": round(wait_fare, 2),
+            "duration_min": max(1, int(round(self.trip_seconds / 60.0))),
+            "total_fare": round(self.total_fare, 2),
+            "payment_mode": self.payment_mode,
+            "pickup_time": p_time,
+            "dropoff_time": d_time,
+            "pickup_addr": resolve_address(self.start_lat, self.start_lon),
+            "dropoff_addr": resolve_address(self.curr_lat, self.curr_lon),
+            "upi_id": self.upi_id
+        }
+
+    def save_to_history(self, record):
+        history = load_json(HISTORY_FILE, [])
+        history = [h for h in history if h.get("trip_id") != record["trip_id"]]
+        history.insert(0, record)
+        history = history[:3]
+        save_json_atomic(HISTORY_FILE, history)
+
+    def generate_and_share_pdf(self, record):
+        self.play_calc_sound('click')
+        pdf = FPDF()
+        pdf.add_page()
+        pdf.set_auto_page_break(auto=True, margin=15)
+
+        # Header
+        pdf.set_fill_color(255, 200, 15)
+        pdf.rect(10, 10, 190, 26, 'F')
+        pdf.set_font("Arial", "B", 18)
+        pdf.set_text_color(20, 20, 20)
+        pdf.set_xy(10, 13)
+        pdf.cell(190, 9, "TAMILAN AUTO METER", ln=True, align="C")
+        pdf.set_font("Arial", "", 11)
+        pdf.set_text_color(60, 60, 60)
+        pdf.cell(190, 7, f"Trip #{record['trip_id']}", ln=True, align="C")
+
+        pdf.ln(10)
+
+        # Fare Summary Box
+        pdf.set_draw_color(210, 210, 210)
+        pdf.set_line_width(0.4)
+        y_fare = pdf.get_y()
+        pdf.rect(12, y_fare, 186, 62)
+
+        pdf.set_xy(16, y_fare + 4)
+        pdf.set_font("Arial", "B", 13)
+        pdf.set_text_color(30, 30, 30)
+        pdf.cell(178, 8, "Fare Summary", ln=True)
+
+        pdf.set_x(16)
+        pdf.set_font("Arial", "", 11)
+        pdf.set_text_color(90, 90, 90)
+        pdf.cell(120, 6, "Distance", ln=0)
+        pdf.set_font("Arial", "B", 11)
+        pdf.set_text_color(30, 30, 30)
+        pdf.cell(58, 6, f"Rs {record['dist_fare']:.2f}", ln=1, align="R")
+        pdf.set_x(16)
+        pdf.set_font("Arial", "", 9)
+        pdf.set_text_color(110, 110, 110)
+        pdf.cell(178, 5, f"{record['distance_km']:.2f} km", ln=1)
+
+        pdf.ln(2)
+        pdf.set_x(16)
+        pdf.set_font("Arial", "", 11)
+        pdf.set_text_color(90, 90, 90)
+        pdf.cell(120, 6, "Waiting Charge", ln=0)
+        pdf.set_font("Arial", "B", 11)
+        pdf.set_text_color(30, 30, 30)
+        pdf.cell(58, 6, f"Rs {record['wait_fare']:.2f}", ln=1, align="R")
+        pdf.set_x(16)
+        pdf.set_font("Arial", "", 9)
+        pdf.set_text_color(110, 110, 110)
+        pdf.cell(178, 5, f"{record['wait_min']} min ({record['wait_sec']} sec)", ln=1)
+
+        pdf.ln(2)
+        pdf.set_x(16)
+        pdf.set_font("Arial", "", 10)
+        pdf.set_text_color(90, 90, 90)
+        pdf.cell(178, 5, f"Trip Duration: {record['duration_min']} min", ln=1)
+
+        pdf.set_x(16)
+        pdf.set_font("Arial", "B", 14)
+        pdf.set_text_color(20, 20, 20)
+        pdf.cell(100, 9, "Total", ln=0)
+        pdf.set_text_color(95, 45, 165)
+        pdf.cell(78, 9, f"Rs {record['total_fare']:.2f}", ln=1, align="R")
+
+        pdf.set_x(16)
+        pdf.set_font("Arial", "B", 10)
+        pdf.set_text_color(40, 130, 60)
+        pdf.cell(178, 6, f"Payment Mode: {record['payment_mode']}  |  UPI: {record['upi_id']}", ln=1)
+
+        pdf.set_y(y_fare + 68)
+
+        # Trip Details Box
+        y_trip = pdf.get_y()
+        pdf.rect(12, y_trip, 186, 68)
+
+        pdf.set_xy(16, y_trip + 4)
+        pdf.set_font("Arial", "B", 13)
+        pdf.set_text_color(30, 30, 30)
+        pdf.cell(178, 8, "Trip Details", ln=True)
+
+        pdf.set_x(16)
+        pdf.set_font("Arial", "B", 10)
+        pdf.set_text_color(95, 45, 165)
+        pdf.cell(178, 6, f"Pickup  -  {record['pickup_time']}", ln=True)
+        pdf.set_x(16)
+        pdf.set_font("Arial", "", 10)
+        pdf.set_text_color(40, 40, 40)
+        p_addr_clean = record['pickup_addr'].encode('latin-1', 'replace').decode('latin-1')
+        pdf.multi_cell(178, 5, p_addr_clean)
+
+        pdf.ln(3)
+        pdf.set_x(16)
+        pdf.set_font("Arial", "B", 10)
+        pdf.set_text_color(200, 50, 50)
+        pdf.cell(178, 6, f"Drop-Off  -  {record['dropoff_time']}", ln=True)
+        pdf.set_x(16)
+        pdf.set_font("Arial", "", 10)
+        pdf.set_text_color(40, 40, 40)
+        d_addr_clean = record['dropoff_addr'].encode('latin-1', 'replace').decode('latin-1')
+        pdf.multi_cell(178, 5, d_addr_clean)
+
+        pdf.set_y(y_trip + 72)
+        pdf.set_font("Arial", "I", 10)
+        pdf.set_text_color(100, 100, 100)
+        pdf.cell(190, 8, "Vehicle: Auto Ride  |  Thank You! Safe Journey!", ln=True, align="C")
+
+        if platform == 'android':
+            activity = PythonActivity.mActivity
+            ext_dir = activity.getExternalFilesDir(None)
+            base_dir = ext_dir.getAbsolutePath() if ext_dir else os.getcwd()
+            pdf_path = os.path.join(base_dir, f"TamilanAuto_Bill_{record['trip_id']}.pdf")
+        else:
+            pdf_path = os.path.abspath(f"TamilanAuto_Bill_{record['trip_id']}.pdf")
+
+        pdf.output(pdf_path)
+
+        if platform == 'android':
+            try:
+                activity = PythonActivity.mActivity
+                java_file = File(pdf_path)
+                uri = Uri.fromFile(java_file)
+                intent = Intent(Intent.ACTION_SEND)
+                intent.setType("application/pdf")
+                intent.putExtra(Intent.EXTRA_STREAM, cast('android.os.Parcelable', uri))
+                intent.putExtra(Intent.EXTRA_TEXT, f"Tamilan Auto Ride Receipt - Trip #{record['trip_id']} (Total: Rs {record['total_fare']:.2f})")
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                chooser = Intent.createChooser(intent, "Share PDF Bill via")
+                activity.startActivity(chooser)
+            except Exception as e:
+                self.show_info_popup("PDF Saved", f"Saved at:\n{pdf_path}\nErr: {str(e)[:40]}")
+        else:
+            self.show_info_popup("PDF Created", f"PDF saved successfully:\n{pdf_path}")
+
+    def show_info_popup(self, title, msg):
+        box = BoxLayout(orientation='vertical', padding=12, spacing=8)
+        box.add_widget(Label(text=msg, font_size='14sp', color=(0.1, 0.1, 0.1, 1)))
+        ok = Button(text="OK", size_hint=(1, 0.3), background_normal='', background_color=(0.15, 0.68, 0.38, 1))
+        box.add_widget(ok)
+        p = Popup(title=title, content=box, size_hint=(0.85, 0.4))
+        ok.bind(on_press=p.dismiss)
+        p.open()
+
+    def show_bill_history(self, instance):
+        self.play_calc_sound('click')
+        history = load_json(HISTORY_FILE, [])
+
+        box = BoxLayout(orientation='vertical', padding=10, spacing=8)
+        if not history:
+            box.add_widget(Label(
+                text="No recent trips found.\nFinish a trip (STOP) to save bill history!",
+                font_size='15sp',
+                bold=True,
+                halign='center',
+                color=(0.3, 0.3, 0.3, 1)
+            ))
+        else:
+            for idx, rec in enumerate(history[:3]):
+                row = BoxLayout(orientation='horizontal', spacing=6, size_hint=(1, 0.25))
+                info_txt = (
+                    f"#{idx+1} | Trip #{rec['trip_id']} ({rec['short_date']})\n"
+                    f"Dist: {rec['distance_km']:.2f} km | Wait: {rec['wait_min']}m | Total: Rs.{rec['total_fare']:.2f}"
+                )
+                lbl = Label(
+                    text=info_txt,
+                    font_size='12sp',
+                    bold=True,
+                    halign='left',
+                    color=(0.1, 0.1, 0.1, 1),
+                    size_hint=(0.70, 1)
+                )
+                pdf_b = Button(
+                    text="PDF BILL",
+                    font_size='13sp',
+                    bold=True,
+                    size_hint=(0.30, 1),
+                    background_normal='',
+                    background_color=(0.85, 0.25, 0.2, 1)
+                )
+                pdf_b.bind(on_press=lambda inst, r=rec: self.generate_and_share_pdf(r))
+                row.add_widget(lbl)
+                row.add_widget(pdf_b)
+                box.add_widget(row)
+
+        close_b = Button(
+            text="CLOSE",
+            font_size='15sp',
+            bold=True,
+            size_hint=(1, 0.18),
+            background_normal='',
+            background_color=(0.25, 0.25, 0.25, 1)
         )
-        return bill
+        box.add_widget(close_b)
+
+        hist_pop = Popup(title="Last 3 Trips Bill History", content=box, size_hint=(0.94, 0.65))
+        close_b.bind(on_press=lambda x: (self.play_calc_sound('click'), hist_pop.dismiss()))
+        hist_pop.open()
 
     def show_payment_options(self, instance):
         if instance is not None:
             self.play_calc_sound('click')
-        bill_text = self.get_bill_summary_text()
+
+        rec = self.build_current_bill_record()
+        summary = (
+            f"Trip #{rec['trip_id']}  |  Mode: {rec['payment_mode']}\n"
+            f"Distance: {rec['distance_km']:.2f} km  (Rs. {rec['dist_fare']:.2f})\n"
+            f"Waiting: {rec['wait_min']} min  (Rs. {rec['wait_fare']:.2f})\n"
+            f"Duration: {rec['duration_min']} min\n"
+            f"TOTAL FARE: Rs. {rec['total_fare']:.2f}"
+        )
 
         box = BoxLayout(orientation='vertical', padding=12, spacing=8)
-        
         box.add_widget(Label(
-            text=bill_text,
-            font_size='13sp',
+            text=summary,
+            font_size='14sp',
             bold=True,
             halign='left',
             color=(0.1, 0.1, 0.1, 1),
-            size_hint=(1, 0.48)
+            size_hint=(1, 0.42)
         ))
 
-        row1 = BoxLayout(orientation='horizontal', spacing=8, size_hint=(1, 0.17))
-        cash_btn = Button(text="CASH PAYMENT", font_size='14sp', bold=True, background_normal='', background_color=(0.15, 0.68, 0.38, 1))
+        row1 = BoxLayout(orientation='horizontal', spacing=8, size_hint=(1, 0.18))
+        cash_btn = Button(text="CASH PAID", font_size='14sp', bold=True, background_normal='', background_color=(0.15, 0.68, 0.38, 1))
         cash_btn.bind(on_press=self.pay_cash)
         qr_btn = Button(text="UPI QR CODE", font_size='14sp', bold=True, background_normal='', background_color=(0.2, 0.5, 0.9, 1))
         qr_btn.bind(on_press=self.show_qr)
@@ -704,42 +1011,34 @@ class TaxiMeterApp(App):
         row1.add_widget(qr_btn)
         box.add_widget(row1)
 
-        row2 = BoxLayout(orientation='horizontal', spacing=8, size_hint=(1, 0.17))
-        share_btn = Button(text="SHARE RECEIPT", font_size='14sp', bold=True, background_normal='', background_color=(0.1, 0.7, 0.4, 1))
-        share_btn.bind(on_press=self.share_receipt)
-        close_btn = Button(text="CLOSE", font_size='14sp', bold=True, background_normal='', background_color=(0.85, 0.25, 0.2, 1))
-        row2.add_widget(share_btn)
+        row2 = BoxLayout(orientation='horizontal', spacing=8, size_hint=(1, 0.18))
+        pdf_btn = Button(text="SHARE PDF BILL", font_size='14sp', bold=True, background_normal='', background_color=(0.85, 0.25, 0.2, 1))
+        pdf_btn.bind(on_press=lambda x: self.generate_and_share_pdf(self.build_current_bill_record()))
+        close_btn = Button(text="CLOSE", font_size='14sp', bold=True, background_normal='', background_color=(0.35, 0.35, 0.35, 1))
+        row2.add_widget(pdf_btn)
         row2.add_widget(close_btn)
         box.add_widget(row2)
 
-        self.pay_pop = Popup(title="Trip Bill & Payment", content=box, size_hint=(0.92, 0.65))
-        close_btn.bind(on_press=self.close_pay_pop)
+        self.pay_pop = Popup(title="Trip Summary & PDF Bill", content=box, size_hint=(0.92, 0.62))
+        close_btn.bind(on_press=lambda x: (self.play_calc_sound('click'), self.pay_pop.dismiss()))
         self.pay_pop.open()
-
-    def close_pay_pop(self, inst):
-        self.play_calc_sound('click')
-        self.pay_pop.dismiss()
-
-    def share_receipt(self, inst):
-        self.play_calc_sound('click')
-        bill = self.get_bill_summary_text()
-        encoded = urllib.parse.quote(bill)
-        url = f"https://api.whatsapp.com/send?text={encoded}"
-        webbrowser.open(url)
 
     def pay_cash(self, inst):
         self.play_calc_sound('start')
-        self.pay_pop.dismiss()
-        box = BoxLayout(orientation='vertical', padding=15, spacing=10)
-        box.add_widget(Label(text=f"Cash Collected: Rs. {self.total_fare:.2f}\nTrip Finished!", font_size='18sp', bold=True, halign='center', color=(0.1, 0.1, 0.1, 1)))
-        ok = Button(text="DONE", font_size='16sp', bold=True, size_hint=(1, 0.35), background_normal='', background_color=(0.15, 0.68, 0.38, 1))
-        box.add_widget(ok)
-        p = Popup(title="Cash Mode", content=box, size_hint=(0.85, 0.35))
-        ok.bind(on_press=lambda x: (self.play_calc_sound('click'), p.dismiss()))
-        p.open()
+        self.payment_mode = "Cash"
+        rec = self.build_current_bill_record()
+        self.save_to_history(rec)
+        self.save_state()
+        if hasattr(self, 'pay_pop'):
+            self.pay_pop.dismiss()
+        self.generate_and_share_pdf(rec)
 
     def show_qr(self, inst):
         self.play_calc_sound('click')
+        self.payment_mode = "UPI QR"
+        rec = self.build_current_bill_record()
+        self.save_to_history(rec)
+        self.save_state()
         if hasattr(self, 'pay_pop'):
             self.pay_pop.dismiss()
 
@@ -763,21 +1062,19 @@ class TaxiMeterApp(App):
             color=(0.0, 0.6, 0.2, 1)
         ))
         
-        qr_image = Image(source=qr_path, size_hint=(1, 0.73))
+        qr_image = Image(source=qr_path, size_hint=(1, 0.68))
         qr_image.reload()
         box.add_widget(qr_image)
 
-        close_btn = Button(
-            text="CLOSE",
-            font_size='15sp',
-            bold=True,
-            size_hint=(1, 0.15),
-            background_normal='',
-            background_color=(0.85, 0.25, 0.2, 1)
-        )
-        box.add_widget(close_btn)
+        btn_r = BoxLayout(orientation='horizontal', spacing=8, size_hint=(1, 0.16))
+        pdf_b = Button(text="SHARE PDF BILL", font_size='14sp', bold=True, background_normal='', background_color=(0.85, 0.25, 0.2, 1))
+        pdf_b.bind(on_press=lambda x: self.generate_and_share_pdf(rec))
+        close_btn = Button(text="CLOSE", font_size='14sp', bold=True, background_normal='', background_color=(0.35, 0.35, 0.35, 1))
+        btn_r.add_widget(pdf_b)
+        btn_r.add_widget(close_btn)
+        box.add_widget(btn_r)
 
-        pop = Popup(title="Scan UPI QR", content=box, size_hint=(0.9, 0.75))
+        pop = Popup(title="Scan UPI QR", content=box, size_hint=(0.9, 0.78))
         close_btn.bind(on_press=lambda x: (self.play_calc_sound('click'), pop.dismiss()))
         pop.open()
 
