@@ -16,6 +16,7 @@ android.minapi = 21
 android.ndk = 25b
 android.accept_sdk_license = True
 android.permissions = INTERNET, ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION, ACCESS_BACKGROUND_LOCATION, FOREGROUND_SERVICE, FOREGROUND_SERVICE_LOCATION, WAKE_LOCK, POST_NOTIFICATIONS
+p4a.branch = develop
 
 [buildozer]
 log_level = 2
