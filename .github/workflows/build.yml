@@ -27,7 +27,7 @@ jobs:
       - name: Install System Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y git zip unzip openjdk-17-jdk python3-pip autoconf automake libtool libltdl-dev pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 cmake libffi-dev libssl-dev
+          sudo apt-get install -y git zip unzip python3-pip autoconf automake libtool libltdl-dev pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 cmake libffi-dev libssl-dev
 
       - name: Install Python Dependencies
         run: |
@@ -52,8 +52,8 @@ jobs:
           yes | buildozer -v android debug > build_output.log 2>&1
           EXIT_CODE=$?
           if [ $EXIT_CODE -ne 0 ]; then
-            echo "=== EXACT ERROR LINES ==="
-            grep -B 25 -A 5 "# Command failed:" build_output.log || tail -n 250 build_output.log | grep -v "^#"
+            echo "=== GRADLE / APK ERROR ==="
+            grep -B 45 -A 5 "gradlew failed!" build_output.log || grep -B 30 -A 5 "# Command failed:" build_output.log
           fi
           exit $EXIT_CODE
 
