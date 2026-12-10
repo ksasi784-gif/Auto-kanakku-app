@@ -51,7 +51,10 @@ jobs:
           set +e
           yes | buildozer -v android debug > build_output.log 2>&1
           EXIT_CODE=$?
-          tail -n 100 build_output.log
+          if [ $EXIT_CODE -ne 0 ]; then
+            echo "=== EXACT ERROR LINES ==="
+            grep -B 25 -A 5 "# Command failed:" build_output.log || tail -n 250 build_output.log | grep -v "^#"
+          fi
           exit $EXIT_CODE
 
       - name: Upload APK
