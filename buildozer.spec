@@ -15,6 +15,7 @@ android.api = 33
 android.minapi = 21
 android.ndk = 27c
 android.accept_sdk_license = True
+android.enable_androidx = True
 android.permissions = INTERNET, ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION, ACCESS_BACKGROUND_LOCATION, FOREGROUND_SERVICE, FOREGROUND_SERVICE_LOCATION, WAKE_LOCK, POST_NOTIFICATIONS
 p4a.branch = develop
 
