@@ -52,11 +52,11 @@ jobs:
           yes | buildozer -v android debug > build_output.log 2>&1
           EXIT_CODE=$?
           if [ $EXIT_CODE -ne 0 ]; then
-            echo "=== DIRECT GRADLE CAUSE ==="
+            echo "=== SHORT GRADLE ERROR ==="
             DIST_DIR=$(find .buildozer -type d -name "tamilanautometer" | grep "dists/tamilanautometer" | head -n 1)
             if [ -n "$DIST_DIR" ]; then
               cd "$DIST_DIR"
-              ./gradlew assembleDebug --stacktrace 2>&1 | grep -E "FAILURE:|What went wrong:|> |Caused by:" | head -n 45
+              ./gradlew assembleDebug 2>&1 | grep -A 12 "FAILURE:"
             fi
           fi
           exit $EXIT_CODE
