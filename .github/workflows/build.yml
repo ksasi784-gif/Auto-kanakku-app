@@ -48,7 +48,11 @@ jobs:
 
       - name: Build with Buildozer
         run: |
-          yes | buildozer -v android debug
+          set +e
+          yes | buildozer -v android debug > build_output.log 2>&1
+          EXIT_CODE=$?
+          tail -n 100 build_output.log
+          exit $EXIT_CODE
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
