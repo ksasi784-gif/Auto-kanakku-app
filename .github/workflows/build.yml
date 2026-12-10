@@ -52,8 +52,14 @@ jobs:
           yes | buildozer -v android debug > build_output.log 2>&1
           EXIT_CODE=$?
           if [ $EXIT_CODE -ne 0 ]; then
-            echo "=== GRADLE / APK ERROR ==="
-            grep -B 45 -A 5 "gradlew failed!" build_output.log || grep -B 30 -A 5 "# Command failed:" build_output.log
+            echo "=== DIRECT GRADLE OUTPUT ==="
+            DIST_DIR=$(find .buildozer -type d -name "tamilanautometer" | grep "dists/tamilanautometer" | head -n 1)
+            if [ -n "$DIST_DIR" ]; then
+              cd "$DIST_DIR"
+              ./gradlew assembleDebug --stacktrace --info 2>&1 | tail -n 80
+            else
+              tail -n 80 build_output.log
+            fi
           fi
           exit $EXIT_CODE
 
