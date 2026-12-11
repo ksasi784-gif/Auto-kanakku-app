@@ -42,24 +42,17 @@ jobs:
           mkdir -p "$SDK_DIR/tools/bin"
           ln -sfn "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "$SDK_DIR/tools/bin/sdkmanager"
           ln -sfn "$SDK_DIR/cmdline-tools/latest/bin/avdmanager" "$SDK_DIR/tools/bin/avdmanager"
+          yes | "$SDK_DIR/tools/bin/sdkmanager" --sdk_root="$SDK_DIR" --licenses
           yes | "$SDK_DIR/tools/bin/sdkmanager" --sdk_root="$SDK_DIR" "platform-tools" "platforms;android-31" "platforms;android-33" "build-tools;34.0.0"
+          cp -r "$SDK_DIR/build-tools/34.0.0" "$SDK_DIR/build-tools/38.0.0-rc1"
+          sed -i 's/34.0.0/38.0.0-rc1/g' "$SDK_DIR/build-tools/38.0.0-rc1/package.xml"
           cp -r "$SDK_DIR/build-tools/34.0.0" "$SDK_DIR/build-tools/38.0.0rc1"
           sed -i 's/34.0.0/38.0.0rc1/g' "$SDK_DIR/build-tools/38.0.0rc1/package.xml"
+          yes | "$SDK_DIR/tools/bin/sdkmanager" --sdk_root="$SDK_DIR" --licenses
 
       - name: Build with Buildozer
         run: |
-          set +e
-          yes | buildozer -v android debug > build_output.log 2>&1
-          EXIT_CODE=$?
-          if [ $EXIT_CODE -ne 0 ]; then
-            echo "=== SHORT GRADLE ERROR ==="
-            DIST_DIR=$(find .buildozer -type d -name "tamilanautometer" | grep "dists/tamilanautometer" | head -n 1)
-            if [ -n "$DIST_DIR" ]; then
-              cd "$DIST_DIR"
-              ./gradlew assembleDebug 2>&1 | grep -A 12 "FAILURE:"
-            fi
-          fi
-          exit $EXIT_CODE
+          yes | buildozer -v android debug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
