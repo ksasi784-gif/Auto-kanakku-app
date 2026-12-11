@@ -39,6 +39,11 @@ if platform == 'android':
     StrictMode = autoclass('android.os.StrictMode')
     VmPolicyBuilder = autoclass('android.os.StrictMode$VmPolicy$Builder')
     Uri = autoclass('android.net.Uri')
+    ContentValues = autoclass('android.content.ContentValues')
+    MediaStoreDownloads = autoclass('android.provider.MediaStore$Downloads')
+    MediaStoreMediaColumns = autoclass('android.provider.MediaStore$MediaColumns')
+    Environment = autoclass('android.os.Environment')
+    JString = autoclass('java.lang.String')
 
 
 def save_json_atomic(filepath, data):
@@ -823,6 +828,26 @@ class TaxiMeterApp(App):
         with open(pdf_path, "wb") as f:
             f.write(pdf_bytes)
 
+    def _save_pdf_to_downloads_and_get_uri(self, local_pdf_path, file_name):
+        activity = PythonActivity.mActivity
+        resolver = activity.getContentResolver()
+        values = ContentValues()
+        values.put(MediaStoreMediaColumns.DISPLAY_NAME, JString(file_name))
+        values.put(MediaStoreMediaColumns.MIME_TYPE, JString("application/pdf"))
+        values.put(MediaStoreMediaColumns.RELATIVE_PATH, JString(Environment.DIRECTORY_DOWNLOADS))
+
+        collection = MediaStoreDownloads.EXTERNAL_CONTENT_URI
+        item_uri = resolver.insert(collection, values)
+        if item_uri is not None:
+            out_stream = resolver.openOutputStream(item_uri)
+            with open(local_pdf_path, "rb") as f:
+                data = f.read()
+            out_stream.write(bytearray(data))
+            out_stream.flush()
+            out_stream.close()
+            return item_uri
+        return None
+
     def generate_and_share_pdf(self, record):
         self.play_calc_sound('click')
 
@@ -858,39 +883,99 @@ class TaxiMeterApp(App):
             ("Vehicle: Auto Ride   |   Thank You! Safe Journey!", 11, True, -20),
         ])
 
+        file_name = f"TamilanAuto_Bill_{record['trip_id']}.pdf"
         if platform == 'android':
             activity = PythonActivity.mActivity
             ext_dir = activity.getExternalFilesDir(None)
             base_dir = ext_dir.getAbsolutePath() if ext_dir else os.getcwd()
-            pdf_path = os.path.join(base_dir, f"TamilanAuto_Bill_{record['trip_id']}.pdf")
+            pdf_path = os.path.join(base_dir, file_name)
         else:
-            pdf_path = os.path.abspath(f"TamilanAuto_Bill_{record['trip_id']}.pdf")
+            pdf_path = os.path.abspath(file_name)
 
         self._create_raw_pdf(pdf_path, lines)
 
         if platform == 'android':
             try:
                 activity = PythonActivity.mActivity
-                java_file = File(pdf_path)
-                uri = Uri.fromFile(java_file)
-                intent = Intent(Intent.ACTION_SEND)
-                intent.setType("application/pdf")
-                intent.putExtra(Intent.EXTRA_STREAM, cast('android.os.Parcelable', uri))
-                intent.putExtra(Intent.EXTRA_TEXT, f"Tamilan Auto Ride Receipt - Trip #{record['trip_id']} (Total: Rs {record['total_fare']:.2f})")
-                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                chooser = Intent.createChooser(intent, "Share PDF Bill via")
+                content_uri = None
+                try:
+                    content_uri = self._save_pdf_to_downloads_and_get_uri(pdf_path, file_name)
+                except Exception:
+                    content_uri = None
+
+                if content_uri is None:
+                    content_uri = Uri.fromFile(File(pdf_path))
+
+                send_intent = Intent(Intent.ACTION_SEND)
+                send_intent.setType(JString("application/pdf"))
+                send_intent.putExtra(Intent.EXTRA_STREAM, cast('android.os.Parcelable', content_uri))
+                msg_text = f"Tamilan Auto Ride Receipt - Trip #{record['trip_id']} (Total: Rs {record['total_fare']:.2f})"
+                send_intent.putExtra(Intent.EXTRA_TEXT, JString(msg_text))
+                send_intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+                chooser = Intent.createChooser(cast('android.content.Intent', send_intent), cast('java.lang.CharSequence', JString("Share PDF Bill via")))
                 activity.startActivity(chooser)
             except Exception as e:
-                self.show_info_popup("PDF Saved", f"Saved at:\n{pdf_path}\nErr: {str(e)[:40]}")
+                self.show_info_popup("PDF Saved in Downloads", f"File: {file_name}\nNote: {str(e)[:45]}")
         else:
             self.show_info_popup("PDF Created", f"PDF saved successfully:\n{pdf_path}")
 
+    def open_pdf_viewer(self, record):
+        self.play_calc_sound('click')
+        p_addr = record['pickup_addr']
+        d_addr = record['dropoff_addr']
+        p_lines = [p_addr[i:i+68] for i in range(0, len(p_addr), 68)] or ["Madurai"]
+        d_lines = [d_addr[i:i+68] for i in range(0, len(d_addr), 68)] or ["Madurai"]
+
+        lines = [
+            ("TAMILAN AUTO METER", 20, True, 0),
+            (f"Trip #{record['trip_id']}", 12, False, -20),
+            ("--------------------------------------------------------------------------", 10, False, -16),
+            ("FARE SUMMARY", 14, True, -24),
+            (f"Distance ({record['distance_km']:.2f} km)          :  Rs. {record['dist_fare']:.2f}", 12, False, -22),
+            (f"Waiting Charge ({record['wait_min']} min)   :  Rs. {record['wait_fare']:.2f}", 12, False, -20),
+            (f"Trip Duration                :  {record['duration_min']} min", 12, False, -20),
+            ("--------------------------------------------------------------------------", 10, False, -16),
+            (f"TOTAL FARE                   :  Rs. {record['total_fare']:.2f}", 16, True, -24),
+            (f"Payment Mode: {record['payment_mode']}   |   UPI: {record['upi_id']}", 11, True, -22),
+            ("--------------------------------------------------------------------------", 10, False, -18),
+            ("TRIP DETAILS", 14, True, -24),
+            (f"Pickup  : {record['pickup_time']}", 11, True, -20),
+        ]
+        for pl in p_lines[:3]:
+            lines.append((f"  {pl}", 10, False, -15))
+        lines.append((f"Drop-Off: {record['dropoff_time']}", 11, True, -22))
+        for dl in d_lines[:3]:
+            lines.append((f"  {dl}", 10, False, -15))
+        lines.extend([
+            ("--------------------------------------------------------------------------", 10, False, -22),
+            ("Vehicle: Auto Ride   |   Thank You! Safe Journey!", 11, True, -20),
+        ])
+
+        file_name = f"TamilanAuto_Bill_{record['trip_id']}.pdf"
+        if platform == 'android':
+            activity = PythonActivity.mActivity
+            ext_dir = activity.getExternalFilesDir(None)
+            base_dir = ext_dir.getAbsolutePath() if ext_dir else os.getcwd()
+            pdf_path = os.path.join(base_dir, file_name)
+            self._create_raw_pdf(pdf_path, lines)
+            try:
+                content_uri = self._save_pdf_to_downloads_and_get_uri(pdf_path, file_name)
+                if content_uri is None:
+                    content_uri = Uri.fromFile(File(pdf_path))
+                view_intent = Intent(Intent.ACTION_VIEW)
+                view_intent.setDataAndType(content_uri, JString("application/pdf"))
+                view_intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                activity.startActivity(view_intent)
+            except Exception as e:
+                self.show_info_popup("PDF Saved in Downloads", f"Saved to Downloads/{file_name}\n{str(e)[:40]}")
+
     def show_info_popup(self, title, msg):
         box = BoxLayout(orientation='vertical', padding=12, spacing=8)
-        box.add_widget(Label(text=msg, font_size='14sp', color=(0.1, 0.1, 0.1, 1)))
+        box.add_widget(Label(text=msg, font_size='14sp', bold=True, color=(1, 1, 1, 1)))
         ok = Button(text="OK", size_hint=(1, 0.3), background_normal='', background_color=(0.15, 0.68, 0.38, 1))
         box.add_widget(ok)
-        p = Popup(title=title, content=box, size_hint=(0.85, 0.4))
+        p = Popup(title=title, content=box, size_hint=(0.88, 0.42))
         ok.bind(on_press=p.dismiss)
         p.open()
 
@@ -905,33 +990,45 @@ class TaxiMeterApp(App):
                 font_size='15sp',
                 bold=True,
                 halign='center',
-                color=(0.3, 0.3, 0.3, 1)
+                color=(1, 1, 1, 1)
             ))
         else:
             for idx, rec in enumerate(history[:3]):
-                row = BoxLayout(orientation='horizontal', spacing=6, size_hint=(1, 0.25))
+                row = BoxLayout(orientation='horizontal', spacing=5, size_hint=(1, 0.25))
                 info_txt = (
-                    f"#{idx+1} | Trip #{rec['trip_id']} ({rec['short_date']})\n"
-                    f"Dist: {rec['distance_km']:.2f} km | Wait: {rec['wait_min']}m | Total: Rs.{rec['total_fare']:.2f}"
+                    f"#{idx+1} | Trip #{rec['trip_id']}\n"
+                    f"{rec['short_date']}\n"
+                    f"{rec['distance_km']:.2f}km | Rs.{rec['total_fare']:.2f}"
                 )
                 lbl = Label(
                     text=info_txt,
                     font_size='12sp',
                     bold=True,
                     halign='left',
-                    color=(0.1, 0.1, 0.1, 1),
-                    size_hint=(0.70, 1)
+                    color=(1, 1, 1, 1),
+                    size_hint=(0.52, 1)
                 )
-                pdf_b = Button(
-                    text="PDF BILL",
-                    font_size='13sp',
+                view_b = Button(
+                    text="OPEN",
+                    font_size='12sp',
                     bold=True,
-                    size_hint=(0.30, 1),
+                    size_hint=(0.23, 1),
+                    background_normal='',
+                    background_color=(0.15, 0.68, 0.38, 1)
+                )
+                view_b.bind(on_press=lambda inst, r=rec: self.open_pdf_viewer(r))
+
+                pdf_b = Button(
+                    text="SHARE",
+                    font_size='12sp',
+                    bold=True,
+                    size_hint=(0.25, 1),
                     background_normal='',
                     background_color=(0.85, 0.25, 0.2, 1)
                 )
                 pdf_b.bind(on_press=lambda inst, r=rec: self.generate_and_share_pdf(r))
                 row.add_widget(lbl)
+                row.add_widget(view_b)
                 row.add_widget(pdf_b)
                 box.add_widget(row)
 
@@ -941,11 +1038,11 @@ class TaxiMeterApp(App):
             bold=True,
             size_hint=(1, 0.18),
             background_normal='',
-            background_color=(0.25, 0.25, 0.25, 1)
+            background_color=(0.35, 0.35, 0.35, 1)
         )
         box.add_widget(close_b)
 
-        hist_pop = Popup(title="Last 3 Trips Bill History", content=box, size_hint=(0.94, 0.65))
+        hist_pop = Popup(title="Last 3 Trips Bill History", content=box, size_hint=(0.95, 0.65))
         close_b.bind(on_press=lambda x: (self.play_calc_sound('click'), hist_pop.dismiss()))
         hist_pop.open()
 
@@ -968,7 +1065,7 @@ class TaxiMeterApp(App):
             font_size='14sp',
             bold=True,
             halign='left',
-            color=(0.1, 0.1, 0.1, 1),
+            color=(1, 1, 1, 1),
             size_hint=(1, 0.42)
         ))
 
@@ -981,15 +1078,18 @@ class TaxiMeterApp(App):
         row1.add_widget(qr_btn)
         box.add_widget(row1)
 
-        row2 = BoxLayout(orientation='horizontal', spacing=8, size_hint=(1, 0.18))
-        pdf_btn = Button(text="SHARE PDF BILL", font_size='14sp', bold=True, background_normal='', background_color=(0.85, 0.25, 0.2, 1))
+        row2 = BoxLayout(orientation='horizontal', spacing=6, size_hint=(1, 0.18))
+        open_btn = Button(text="OPEN PDF", font_size='13sp', bold=True, background_normal='', background_color=(0.9, 0.55, 0.1, 1))
+        open_btn.bind(on_press=lambda x: self.open_pdf_viewer(self.build_current_bill_record()))
+        pdf_btn = Button(text="SHARE PDF", font_size='13sp', bold=True, background_normal='', background_color=(0.85, 0.25, 0.2, 1))
         pdf_btn.bind(on_press=lambda x: self.generate_and_share_pdf(self.build_current_bill_record()))
-        close_btn = Button(text="CLOSE", font_size='14sp', bold=True, background_normal='', background_color=(0.35, 0.35, 0.35, 1))
+        close_btn = Button(text="CLOSE", font_size='13sp', bold=True, background_normal='', background_color=(0.35, 0.35, 0.35, 1))
+        row2.add_widget(open_btn)
         row2.add_widget(pdf_btn)
         row2.add_widget(close_btn)
         box.add_widget(row2)
 
-        self.pay_pop = Popup(title="Trip Summary & PDF Bill", content=box, size_hint=(0.92, 0.62))
+        self.pay_pop = Popup(title="Trip Summary & PDF Bill", content=box, size_hint=(0.94, 0.62))
         close_btn.bind(on_press=lambda x: (self.play_calc_sound('click'), self.pay_pop.dismiss()))
         self.pay_pop.open()
 
@@ -1029,7 +1129,7 @@ class TaxiMeterApp(App):
             font_size='20sp',
             bold=True,
             size_hint=(1, 0.12),
-            color=(0.0, 0.6, 0.2, 1)
+            color=(0.3, 1.0, 0.4, 1)
         ))
 
         qr_image = Image(source=qr_path, size_hint=(1, 0.68))
