@@ -11,6 +11,7 @@ import qrcode
 from kivy.app import App
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.gridlayout import GridLayout
+from kivy.uix.scrollview import ScrollView
 from kivy.uix.label import Label
 from kivy.uix.button import Button
 from kivy.uix.image import Image
@@ -20,7 +21,7 @@ from kivy.core.window import Window
 from kivy.utils import platform
 from kivy.graphics import Color, RoundedRectangle
 
-Window.clearcolor = (1, 1, 1, 1)
+Window.clearcolor = (0.94, 0.96, 0.95, 1)
 
 STATE_FILE = "meter_state.json"
 CTRL_FILE = "meter_ctrl.json"
@@ -81,6 +82,31 @@ def resolve_address(lat, lon):
     return f"GPS: {lat:.5f}, {lon:.5f} (Madurai)"
 
 
+def add_rounded_bg(widget, rgba, radius=14, border_rgba=None, border_width=1.5):
+    with widget.canvas.before:
+        if border_rgba:
+            Color(*border_rgba)
+            border = RoundedRectangle(pos=widget.pos, size=widget.size, radius=[radius])
+            Color(*rgba)
+            rect = RoundedRectangle(
+                pos=(widget.x + border_width, widget.y + border_width),
+                size=(max(0, widget.width - border_width * 2), max(0, widget.height - border_width * 2)),
+                radius=[max(0, radius - 1)]
+            )
+            def update_bg(inst, val):
+                border.pos = inst.pos
+                border.size = inst.size
+                rect.pos = (inst.x + border_width, inst.y + border_width)
+                rect.size = (max(0, inst.width - border_width * 2), max(0, inst.height - border_width * 2))
+        else:
+            Color(*rgba)
+            rect = RoundedRectangle(pos=widget.pos, size=widget.size, radius=[radius])
+            def update_bg(inst, val):
+                rect.pos = inst.pos
+                rect.size = inst.size
+    widget.bind(pos=update_bg, size=update_bg)
+
+
 class TaxiMeterApp(App):
     def build(self):
         self.is_running = False
@@ -122,78 +148,322 @@ class TaxiMeterApp(App):
             except Exception:
                 pass
 
-        main_layout = BoxLayout(orientation='vertical', padding=10, spacing=8)
+        root = BoxLayout(orientation='vertical')
 
-        # Header Banner
-        header_banner = BoxLayout(
+        # 1. Dark Green Top Header Bar
+        header_bar = BoxLayout(
             orientation='horizontal',
-            size_hint=(1, 0.14),
-            padding=[10, 6, 10, 6],
-            spacing=10
+            size_hint=(1, None),
+            height=62,
+            padding=[12, 8, 12, 8],
+            spacing=8
         )
-
-        with header_banner.canvas.before:
-            Color(0.1, 0.1, 0.1, 1)
-            self.banner_border = RoundedRectangle(pos=header_banner.pos, size=header_banner.size, radius=[14])
-            Color(1.0, 0.78, 0.05, 1)
-            self.banner_bg = RoundedRectangle(
-                pos=(header_banner.x + 2, header_banner.y + 2),
-                size=(header_banner.width - 4, header_banner.height - 4),
-                radius=[12]
-            )
-
-        def update_banner_rect(instance, value):
-            self.banner_border.pos = instance.pos
-            self.banner_border.size = instance.size
-            self.banner_bg.pos = (instance.x + 2.5, instance.y + 2.5)
-            self.banner_bg.size = (instance.width - 5, instance.height - 5)
-
-        header_banner.bind(pos=update_banner_rect, size=update_banner_rect)
+        add_rounded_bg(header_bar, (0.08, 0.33, 0.18, 1), radius=0)
 
         if os.path.exists("icon.png"):
-            logo_img = Image(source="icon.png", size_hint=(0.2, 1))
-            header_banner.add_widget(logo_img)
+            logo_img = Image(source="icon.png", size_hint=(None, 1), width=42)
+            header_bar.add_widget(logo_img)
 
-        title_col = BoxLayout(orientation='vertical', spacing=2)
+        title_col = BoxLayout(orientation='vertical', spacing=1)
         title_col.add_widget(Label(
-            text="TAMILAN AUTO METER",
+            text="Meter Only",
             font_size='19sp',
             bold=True,
-            color=(0.08, 0.08, 0.08, 1)
+            color=(1, 1, 1, 1),
+            halign='left',
+            valign='middle'
         ))
         self.clock_display = Label(
             text=datetime.datetime.now().strftime("%d-%m-%Y | %I:%M:%S %p"),
-            font_size='12sp',
-            bold=True,
-            color=(0.2, 0.2, 0.2, 1)
+            font_size='10sp',
+            color=(0.82, 0.94, 0.85, 1),
+            halign='left'
         )
         title_col.add_widget(self.clock_display)
+        header_bar.add_widget(title_col)
 
-        self.gps_status_label = Label(
-            text="GPS: Ready (Press START)",
+        is_night = (datetime.datetime.now().hour >= 22 or datetime.datetime.now().hour < 5)
+        self.shift_badge = Label(
+            text="NIGHT" if is_night else "MORNING",
             font_size='11sp',
             bold=True,
-            color=(0.0, 0.45, 0.1, 1)
+            color=(1, 1, 1, 1),
+            size_hint=(None, 0.72),
+            width=84,
+            pos_hint={'center_y': 0.5}
         )
-        title_col.add_widget(self.gps_status_label)
-        header_banner.add_widget(title_col)
+        add_rounded_bg(self.shift_badge, (0.12, 0.42, 0.24, 1), radius=10, border_rgba=(0.55, 0.85, 0.65, 1), border_width=1)
+        header_bar.add_widget(self.shift_badge)
 
-        main_layout.add_widget(header_banner)
+        root.add_widget(header_bar)
 
-        # Rate Controls
-        settings_grid = GridLayout(cols=4, size_hint=(1, 0.14), spacing=4)
+        # Scrollable Main Body
+        scroll = ScrollView(size_hint=(1, 1))
+        main_layout = BoxLayout(
+            orientation='vertical',
+            padding=[12, 10, 12, 14],
+            spacing=10,
+            size_hint_y=None
+        )
+        main_layout.bind(minimum_height=main_layout.setter('height'))
+
+        # 2. Big Green TOTAL FARE Card
+        fare_card = BoxLayout(
+            orientation='vertical',
+            size_hint=(1, None),
+            height=155,
+            padding=[16, 12, 16, 12],
+            spacing=4
+        )
+        add_rounded_bg(fare_card, (0.11, 0.45, 0.20, 1), radius=18)
+
+        fare_top_row = BoxLayout(orientation='horizontal', size_hint=(1, 0.24))
+        fare_top_row.add_widget(Label(
+            text="TOTAL FARE",
+            font_size='13sp',
+            bold=True,
+            color=(0.86, 0.96, 0.88, 1),
+            halign='left',
+            text_size=(180, None)
+        ))
+        self.timer_pill = Label(
+            text="00:00:00",
+            font_size='13sp',
+            bold=True,
+            color=(1, 1, 1, 1),
+            size_hint=(None, 1),
+            width=95
+        )
+        add_rounded_bg(self.timer_pill, (0.20, 0.56, 0.29, 1), radius=12)
+        fare_top_row.add_widget(self.timer_pill)
+        fare_card.add_widget(fare_top_row)
+
+        self.fare_display = Label(
+            text=f"Rs. {self.total_fare:.2f}",
+            font_size='46sp',
+            bold=True,
+            color=(1, 1, 1, 1),
+            size_hint=(1, 0.56)
+        )
+        fare_card.add_widget(self.fare_display)
+
+        self.gps_status_label = Label(
+            text="Ready (Press START METER)",
+            font_size='12sp',
+            bold=True,
+            color=(0.90, 0.98, 0.90, 1),
+            size_hint=(1, 0.20)
+        )
+        fare_card.add_widget(self.gps_status_label)
+        main_layout.add_widget(fare_card)
+
+        # 3. White Fare Breakdown Card
+        bd_card = BoxLayout(
+            orientation='vertical',
+            size_hint=(1, None),
+            height=158,
+            padding=[14, 10, 14, 10],
+            spacing=5
+        )
+        add_rounded_bg(bd_card, (1, 1, 1, 1), radius=16, border_rgba=(0.85, 0.88, 0.86, 1), border_width=1)
+
+        bd_card.add_widget(Label(
+            text="Fare Breakdown",
+            font_size='14sp',
+            bold=True,
+            color=(0.10, 0.30, 0.16, 1),
+            halign='left',
+            text_size=(320, None),
+            size_hint=(1, 0.22)
+        ))
+
+        def make_bd_row(left_text, right_text, bold=False, color=(0.15, 0.15, 0.15, 1)):
+            r = BoxLayout(orientation='horizontal', size_hint=(1, 0.19))
+            l_lbl = Label(text=left_text, font_size='12sp', bold=bold, color=color, halign='left', text_size=(210, None))
+            r_lbl = Label(text=right_text, font_size='13sp', bold=True, color=color, halign='right', text_size=(100, None))
+            r.add_widget(l_lbl)
+            r.add_widget(r_lbl)
+            return r, l_lbl, r_lbl
+
+        r1, self.bd_base_l, self.bd_base_r = make_bd_row(f"Base Fare ({self.base_km_limit:.1f} km)", f"Rs. {self.val_base:.2f}")
+        r2, self.bd_dist_l, self.bd_dist_r = make_bd_row("Distance Fare (0.00 km)", "Rs. 0.00")
+        r3, self.bd_wait_l, self.bd_wait_r = make_bd_row("Waiting Fare (0.0 min)", "Rs. 0.00")
+        r4, self.bd_tot_l, self.bd_tot_r = make_bd_row("Total", f"Rs. {self.total_fare:.2f}", bold=True, color=(0.08, 0.38, 0.18, 1))
+
+        bd_card.add_widget(r1)
+        bd_card.add_widget(r2)
+        bd_card.add_widget(r3)
+        bd_card.add_widget(r4)
+        main_layout.add_widget(bd_card)
+
+        # 4. Control Buttons (Orange WAIT + Big Red/Green START/STOP)
+        ctrl_row = BoxLayout(
+            orientation='horizontal',
+            size_hint=(1, None),
+            height=58,
+            spacing=10
+        )
+
+        self.wait_btn = Button(
+            text="||  WAIT",
+            font_size='14sp',
+            bold=True,
+            size_hint=(0.30, 1),
+            background_normal='',
+            background_color=(0.98, 0.62, 0.04, 1),
+            color=(1, 1, 1, 1)
+        )
+        self.wait_btn.bind(on_press=self.toggle_waiting)
+
+        self.start_btn = Button(
+            text="START METER",
+            font_size='18sp',
+            bold=True,
+            size_hint=(0.70, 1),
+            background_normal='',
+            background_color=(0.11, 0.56, 0.25, 1),
+            color=(1, 1, 1, 1)
+        )
+        self.start_btn.bind(on_press=self.toggle_meter)
+
+        ctrl_row.add_widget(self.wait_btn)
+        ctrl_row.add_widget(self.start_btn)
+        main_layout.add_widget(ctrl_row)
+
+        # 5. 2x2 Metric Cards (Distance, Trip Time, Waiting, Base Fare)
+        metrics_grid = GridLayout(
+            cols=2,
+            size_hint=(1, None),
+            height=136,
+            spacing=8
+        )
+
+        def make_stat_card(title, init_val, val_color=(0.1, 0.1, 0.1, 1)):
+            card = BoxLayout(orientation='vertical', padding=[12, 8, 12, 8], spacing=2)
+            add_rounded_bg(card, (1, 1, 1, 1), radius=14, border_rgba=(0.86, 0.89, 0.87, 1), border_width=1)
+            card.add_widget(Label(text=title, font_size='11sp', color=(0.45, 0.48, 0.46, 1), halign='left', text_size=(140, None)))
+            val_lbl = Label(text=init_val, font_size='19sp', bold=True, color=val_color, halign='left', text_size=(140, None))
+            card.add_widget(val_lbl)
+            return card, val_lbl
+
+        c_dist, self.km_display = make_stat_card("Distance", "0.00 km", (0.08, 0.38, 0.18, 1))
+        c_time, self.time_display = make_stat_card("Trip Time", "00:00", (0.10, 0.40, 0.72, 1))
+        c_wait, self.wait_display = make_stat_card("Waiting", "00:00", (0.85, 0.35, 0.05, 1))
+        c_base, self.base_card_lbl = make_stat_card("Base Fare", f"Rs.{int(self.val_base)} / {self.base_km_limit:.1f}km", (0.15, 0.15, 0.15, 1))
+
+        metrics_grid.add_widget(c_dist)
+        metrics_grid.add_widget(c_time)
+        metrics_grid.add_widget(c_wait)
+        metrics_grid.add_widget(c_base)
+        main_layout.add_widget(metrics_grid)
+
+        # 6. Auto Wait Status Banner (Yellow)
+        wait_banner = BoxLayout(
+            orientation='horizontal',
+            size_hint=(1, None),
+            height=52,
+            padding=[12, 6, 10, 6],
+            spacing=8
+        )
+        add_rounded_bg(wait_banner, (1.0, 0.95, 0.84, 1), radius=14, border_rgba=(0.98, 0.78, 0.36, 1), border_width=1)
+
+        self.wait_banner_lbl = Label(
+            text="Auto Wait: Off (Press START)",
+            font_size='12sp',
+            bold=True,
+            color=(0.68, 0.40, 0.02, 1),
+            halign='left',
+            text_size=(205, None)
+        )
+        wait_banner.add_widget(self.wait_banner_lbl)
+
+        self.stop_wait_btn = Button(
+            text="Stop Wait",
+            font_size='11sp',
+            bold=True,
+            size_hint=(None, 0.78),
+            width=78,
+            pos_hint={'center_y': 0.5},
+            background_normal='',
+            background_color=(0.90, 0.97, 0.91, 1),
+            color=(0.10, 0.48, 0.20, 1)
+        )
+        self.stop_wait_btn.bind(on_press=self.stop_wait_explicit)
+        wait_banner.add_widget(self.stop_wait_btn)
+        main_layout.add_widget(wait_banner)
+
+        # 7. Action Buttons Row: RESET + BILL & PDF / QR + HISTORY (3)
+        action_row = BoxLayout(
+            orientation='horizontal',
+            size_hint=(1, None),
+            height=48,
+            spacing=6
+        )
+        self.reset_btn = Button(
+            text="RESET",
+            font_size='13sp',
+            bold=True,
+            size_hint=(0.24, 1),
+            background_normal='',
+            background_color=(0.85, 0.25, 0.20, 1)
+        )
+        self.reset_btn.bind(on_press=self.reset_meter)
+
+        self.pay_btn = Button(
+            text="BILL & PDF / QR",
+            font_size='13sp',
+            bold=True,
+            size_hint=(0.46, 1),
+            background_normal='',
+            background_color=(0.16, 0.46, 0.86, 1)
+        )
+        self.pay_btn.bind(on_press=self.show_payment_options)
+
+        self.hist_btn = Button(
+            text="HISTORY (3)",
+            font_size='12sp',
+            bold=True,
+            size_hint=(0.30, 1),
+            background_normal='',
+            background_color=(0.32, 0.24, 0.62, 1)
+        )
+        self.hist_btn.bind(on_press=self.show_bill_history)
+
+        action_row.add_widget(self.reset_btn)
+        action_row.add_widget(self.pay_btn)
+        action_row.add_widget(self.hist_btn)
+        main_layout.add_widget(action_row)
+
+        # 8. Rate Settings Controls Card
+        settings_card = BoxLayout(
+            orientation='vertical',
+            size_hint=(1, None),
+            height=88,
+            padding=[8, 6, 8, 8],
+            spacing=4
+        )
+        add_rounded_bg(settings_card, (1, 1, 1, 1), radius=14, border_rgba=(0.86, 0.89, 0.87, 1), border_width=1)
+        settings_card.add_widget(Label(
+            text="Rate Settings",
+            font_size='11sp',
+            bold=True,
+            color=(0.35, 0.38, 0.36, 1),
+            size_hint=(1, 0.26)
+        ))
+
+        settings_grid = GridLayout(cols=4, size_hint=(1, 0.74), spacing=4)
         minus_col = (0.85, 0.25, 0.2, 1)
-        plus_col = (0.15, 0.55, 0.85, 1)
+        plus_col = (0.12, 0.52, 0.25, 1)
 
         # 1. Base Fare
         b_box = BoxLayout(orientation='vertical')
-        b_box.add_widget(Label(text="BASE RS", font_size='10sp', color=(0.3, 0.3, 0.3, 1), bold=True))
+        b_box.add_widget(Label(text="BASE RS", font_size='9sp', color=(0.3, 0.3, 0.3, 1), bold=True))
         b_ctrl = BoxLayout(orientation='horizontal', spacing=1)
-        b_m = Button(text="-", font_size='16sp', bold=True, size_hint=(0.28, 1), background_normal='', background_color=minus_col)
+        b_m = Button(text="-", font_size='14sp', bold=True, size_hint=(0.28, 1), background_normal='', background_color=minus_col)
         b_m.bind(on_press=lambda x: self.adjust_rate('base', -5))
-        self.b_btn = Button(text=str(int(self.val_base)), font_size='15sp', bold=True, size_hint=(0.44, 1), background_normal='', background_color=(0.9, 0.9, 0.9, 1), color=(0.1, 0.1, 0.1, 1))
+        self.b_btn = Button(text=str(int(self.val_base)), font_size='13sp', bold=True, size_hint=(0.44, 1), background_normal='', background_color=(0.92, 0.94, 0.93, 1), color=(0.1, 0.1, 0.1, 1))
         self.b_btn.bind(on_press=lambda x: self.open_keypad('base'))
-        b_p = Button(text="+", font_size='16sp', bold=True, size_hint=(0.28, 1), background_normal='', background_color=plus_col)
+        b_p = Button(text="+", font_size='14sp', bold=True, size_hint=(0.28, 1), background_normal='', background_color=plus_col)
         b_p.bind(on_press=lambda x: self.adjust_rate('base', 5))
         b_ctrl.add_widget(b_m)
         b_ctrl.add_widget(self.b_btn)
@@ -202,13 +472,13 @@ class TaxiMeterApp(App):
 
         # 2. Minimum KM
         mkm_box = BoxLayout(orientation='vertical')
-        mkm_box.add_widget(Label(text="MIN KM", font_size='10sp', color=(0.3, 0.3, 0.3, 1), bold=True))
+        mkm_box.add_widget(Label(text="MIN KM", font_size='9sp', color=(0.3, 0.3, 0.3, 1), bold=True))
         mkm_ctrl = BoxLayout(orientation='horizontal', spacing=1)
-        mkm_m = Button(text="-", font_size='16sp', bold=True, size_hint=(0.28, 1), background_normal='', background_color=minus_col)
+        mkm_m = Button(text="-", font_size='14sp', bold=True, size_hint=(0.28, 1), background_normal='', background_color=minus_col)
         mkm_m.bind(on_press=lambda x: self.adjust_rate('min_km', -0.5))
-        self.mkm_btn = Button(text=f"{self.base_km_limit:.1f}", font_size='15sp', bold=True, size_hint=(0.44, 1), background_normal='', background_color=(0.9, 0.9, 0.9, 1), color=(0.1, 0.1, 0.1, 1))
+        self.mkm_btn = Button(text=f"{self.base_km_limit:.1f}", font_size='13sp', bold=True, size_hint=(0.44, 1), background_normal='', background_color=(0.92, 0.94, 0.93, 1), color=(0.1, 0.1, 0.1, 1))
         self.mkm_btn.bind(on_press=lambda x: self.open_keypad('min_km'))
-        mkm_p = Button(text="+", font_size='16sp', bold=True, size_hint=(0.28, 1), background_normal='', background_color=plus_col)
+        mkm_p = Button(text="+", font_size='14sp', bold=True, size_hint=(0.28, 1), background_normal='', background_color=plus_col)
         mkm_p.bind(on_press=lambda x: self.adjust_rate('min_km', 0.5))
         mkm_ctrl.add_widget(mkm_m)
         mkm_ctrl.add_widget(self.mkm_btn)
@@ -217,13 +487,13 @@ class TaxiMeterApp(App):
 
         # 3. Per KM
         km_box = BoxLayout(orientation='vertical')
-        km_box.add_widget(Label(text="PER KM", font_size='10sp', color=(0.3, 0.3, 0.3, 1), bold=True))
+        km_box.add_widget(Label(text="PER KM", font_size='9sp', color=(0.3, 0.3, 0.3, 1), bold=True))
         km_ctrl = BoxLayout(orientation='horizontal', spacing=1)
-        km_m = Button(text="-", font_size='16sp', bold=True, size_hint=(0.28, 1), background_normal='', background_color=minus_col)
+        km_m = Button(text="-", font_size='14sp', bold=True, size_hint=(0.28, 1), background_normal='', background_color=minus_col)
         km_m.bind(on_press=lambda x: self.adjust_rate('km', -1))
-        self.km_btn = Button(text=str(int(self.val_km)), font_size='15sp', bold=True, size_hint=(0.44, 1), background_normal='', background_color=(0.9, 0.9, 0.9, 1), color=(0.1, 0.1, 0.1, 1))
+        self.km_btn = Button(text=str(int(self.val_km)), font_size='13sp', bold=True, size_hint=(0.44, 1), background_normal='', background_color=(0.92, 0.94, 0.93, 1), color=(0.1, 0.1, 0.1, 1))
         self.km_btn.bind(on_press=lambda x: self.open_keypad('km'))
-        km_p = Button(text="+", font_size='16sp', bold=True, size_hint=(0.28, 1), background_normal='', background_color=plus_col)
+        km_p = Button(text="+", font_size='14sp', bold=True, size_hint=(0.28, 1), background_normal='', background_color=plus_col)
         km_p.bind(on_press=lambda x: self.adjust_rate('km', 1))
         km_ctrl.add_widget(km_m)
         km_ctrl.add_widget(self.km_btn)
@@ -232,13 +502,13 @@ class TaxiMeterApp(App):
 
         # 4. Wait/Min
         w_box = BoxLayout(orientation='vertical')
-        w_box.add_widget(Label(text="WAIT/MIN", font_size='10sp', color=(0.3, 0.3, 0.3, 1), bold=True))
+        w_box.add_widget(Label(text="WAIT/MIN", font_size='9sp', color=(0.3, 0.3, 0.3, 1), bold=True))
         w_ctrl = BoxLayout(orientation='horizontal', spacing=1)
-        w_m = Button(text="-", font_size='16sp', bold=True, size_hint=(0.28, 1), background_normal='', background_color=minus_col)
+        w_m = Button(text="-", font_size='14sp', bold=True, size_hint=(0.28, 1), background_normal='', background_color=minus_col)
         w_m.bind(on_press=lambda x: self.adjust_rate('wait', -0.5))
-        self.w_btn = Button(text=f"{self.val_wait:.1f}", font_size='15sp', bold=True, size_hint=(0.44, 1), background_normal='', background_color=(0.9, 0.9, 0.9, 1), color=(0.1, 0.1, 0.1, 1))
+        self.w_btn = Button(text=f"{self.val_wait:.1f}", font_size='13sp', bold=True, size_hint=(0.44, 1), background_normal='', background_color=(0.92, 0.94, 0.93, 1), color=(0.1, 0.1, 0.1, 1))
         self.w_btn.bind(on_press=lambda x: self.open_keypad('wait'))
-        w_p = Button(text="+", font_size='16sp', bold=True, size_hint=(0.28, 1), background_normal='', background_color=plus_col)
+        w_p = Button(text="+", font_size='14sp', bold=True, size_hint=(0.28, 1), background_normal='', background_color=plus_col)
         w_p.bind(on_press=lambda x: self.adjust_rate('wait', 0.5))
         w_ctrl.add_widget(w_m)
         w_ctrl.add_widget(self.w_btn)
@@ -249,91 +519,16 @@ class TaxiMeterApp(App):
         settings_grid.add_widget(mkm_box)
         settings_grid.add_widget(km_box)
         settings_grid.add_widget(w_box)
-        main_layout.add_widget(settings_grid)
+        settings_card.add_widget(settings_grid)
+        main_layout.add_widget(settings_card)
 
-        # Total Fare
-        fare_box = BoxLayout(orientation='vertical', size_hint=(1, 0.21))
-        fare_box.add_widget(Label(text="TOTAL FARE", font_size='15sp', bold=True, color=(0.3, 0.3, 0.3, 1)))
-        self.fare_display = Label(
-            text=f"Rs. {self.total_fare:.2f}",
-            font_size='50sp',
-            bold=True,
-            color=(0.0, 0.6, 0.2, 1)
-        )
-        fare_box.add_widget(self.fare_display)
-        main_layout.add_widget(fare_box)
-
-        # Metrics
-        metrics_grid = GridLayout(cols=3, size_hint=(1, 0.15), spacing=5)
-
-        d_sub = BoxLayout(orientation='vertical')
-        d_sub.add_widget(Label(text="DISTANCE", font_size='12sp', bold=True, color=(0.3, 0.3, 0.3, 1)))
-        self.km_display = Label(text="0.00 KM", font_size='22sp', bold=True, color=(0.85, 0.55, 0.0, 1))
-        d_sub.add_widget(self.km_display)
-
-        t_sub = BoxLayout(orientation='vertical')
-        t_sub.add_widget(Label(text="TRIP TIME", font_size='12sp', bold=True, color=(0.1, 0.5, 0.8, 1)))
-        self.time_display = Label(text="00:00", font_size='22sp', bold=True, color=(0.1, 0.5, 0.8, 1))
-        t_sub.add_widget(self.time_display)
-
-        w_sub = BoxLayout(orientation='vertical')
-        w_sub.add_widget(Label(text="WAIT TIME", font_size='12sp', bold=True, color=(0.3, 0.3, 0.3, 1)))
-        self.wait_display = Label(text="00:00", font_size='22sp', bold=True, color=(0.85, 0.2, 0.2, 1))
-        w_sub.add_widget(self.wait_display)
-
-        metrics_grid.add_widget(d_sub)
-        metrics_grid.add_widget(t_sub)
-        metrics_grid.add_widget(w_sub)
-        main_layout.add_widget(metrics_grid)
-
-        # Control Buttons
-        btn_layout = BoxLayout(orientation='horizontal', size_hint=(1, 0.12), spacing=8)
-
-        self.start_btn = Button(text="START", font_size='18sp', bold=True, background_normal='', background_color=(0.15, 0.68, 0.38, 1))
-        self.start_btn.bind(on_press=self.toggle_meter)
-
-        self.wait_btn = Button(text="AUTO WAIT", font_size='14sp', bold=True, background_normal='', background_color=(0.85, 0.5, 0.1, 1))
-        self.wait_btn.bind(on_press=self.toggle_waiting)
-
-        self.reset_btn = Button(text="RESET", font_size='16sp', bold=True, background_normal='', background_color=(0.85, 0.25, 0.2, 1))
-        self.reset_btn.bind(on_press=self.reset_meter)
-
-        btn_layout.add_widget(self.start_btn)
-        btn_layout.add_widget(self.wait_btn)
-        btn_layout.add_widget(self.reset_btn)
-        main_layout.add_widget(btn_layout)
-
-        # Bottom Row: BILL & PDF / QR + HISTORY (3)
-        bottom_row = BoxLayout(orientation='horizontal', size_hint=(1, 0.12), spacing=8)
-
-        self.pay_btn = Button(
-            text="BILL & PDF / QR",
-            font_size='15sp',
-            bold=True,
-            size_hint=(0.62, 1),
-            background_normal='',
-            background_color=(0.2, 0.5, 0.9, 1)
-        )
-        self.pay_btn.bind(on_press=self.show_payment_options)
-
-        self.hist_btn = Button(
-            text="HISTORY (3)",
-            font_size='14sp',
-            bold=True,
-            size_hint=(0.38, 1),
-            background_normal='',
-            background_color=(0.35, 0.25, 0.65, 1)
-        )
-        self.hist_btn.bind(on_press=self.show_bill_history)
-
-        bottom_row.add_widget(self.pay_btn)
-        bottom_row.add_widget(self.hist_btn)
-        main_layout.add_widget(bottom_row)
+        scroll.add_widget(main_layout)
+        root.add_widget(scroll)
 
         self.init_permissions_and_service()
         self.load_state()
         Clock.schedule_interval(self.update_timer, 0.5)
-        return main_layout
+        return root
 
     def play_calc_sound(self, tone_type='click'):
         if platform == 'android' and self.tone_gen is not None:
@@ -561,8 +756,8 @@ class TaxiMeterApp(App):
             self.is_waiting = True
             self.last_gps_move_ts = None
 
-            self.start_btn.text = "STOP"
-            self.start_btn.background_color = (0.9, 0.2, 0.2, 1)
+            self.start_btn.text = "STOP METER"
+            self.start_btn.background_color = (0.90, 0.22, 0.22, 1)
             self.set_screen_and_cpu_wake(True)
             self.start_bg_service()
             save_json_atomic(CTRL_FILE, {"running": True, "distance_km": self.distance_km, "reset": False})
@@ -578,11 +773,12 @@ class TaxiMeterApp(App):
             self.dropoff_time_str = now_dt.strftime("%A, %d %B %Y at %I:%M %p")
             self.is_running = False
             self.is_waiting = False
-            self.start_btn.text = "START"
-            self.start_btn.background_color = (0.15, 0.68, 0.38, 1)
-            self.wait_btn.text = "AUTO WAIT"
-            self.wait_btn.background_color = (0.85, 0.5, 0.1, 1)
+            self.start_btn.text = "START METER"
+            self.start_btn.background_color = (0.11, 0.56, 0.25, 1)
+            self.wait_btn.text = "||  WAIT"
+            self.wait_btn.background_color = (0.98, 0.62, 0.04, 1)
             self.gps_status_label.text = "GPS: Stopped"
+            self.wait_banner_lbl.text = "Auto Wait: Stopped"
             self.set_screen_and_cpu_wake(False)
             save_json_atomic(CTRL_FILE, {"running": False, "distance_km": self.distance_km, "reset": False})
 
@@ -598,17 +794,21 @@ class TaxiMeterApp(App):
             if not self.is_waiting:
                 self.is_waiting = True
                 self.wait_start_ts = now_ts
-                self.wait_btn.text = "WAITING..."
-                self.wait_btn.background_color = (0.3, 0.3, 0.8, 1)
+                self.wait_btn.text = "WAITING"
+                self.wait_btn.background_color = (0.25, 0.35, 0.85, 1)
             else:
                 if self.wait_start_ts is not None:
                     self.accumulated_wait_sec += max(0.0, now_ts - self.wait_start_ts)
                     self.wait_start_ts = None
                 self.is_waiting = False
                 self.last_gps_move_ts = now_ts
-                self.wait_btn.text = "AUTO WAIT"
-                self.wait_btn.background_color = (0.85, 0.5, 0.1, 1)
+                self.wait_btn.text = "||  WAIT"
+                self.wait_btn.background_color = (0.98, 0.62, 0.04, 1)
             self.save_state()
+
+    def stop_wait_explicit(self, instance):
+        if self.is_running and self.is_waiting:
+            self.toggle_waiting(instance)
 
     def reset_meter(self, instance):
         self.play_calc_sound('stop')
@@ -625,13 +825,14 @@ class TaxiMeterApp(App):
 
         self.set_screen_and_cpu_wake(False)
         save_json_atomic(CTRL_FILE, {"running": False, "distance_km": 0.0, "reset": True})
-        save_json_atomic(LIVE_GPS_FILE, {"distance_km": 0.0, "last_move_ts": None, "status": "GPS: Ready (Press START)"})
+        save_json_atomic(LIVE_GPS_FILE, {"distance_km": 0.0, "last_move_ts": None, "status": "Ready (Press START METER)"})
 
-        self.start_btn.text = "START"
-        self.start_btn.background_color = (0.15, 0.68, 0.38, 1)
-        self.wait_btn.text = "AUTO WAIT"
-        self.wait_btn.background_color = (0.85, 0.5, 0.1, 1)
-        self.gps_status_label.text = "GPS: Ready (Press START)"
+        self.start_btn.text = "START METER"
+        self.start_btn.background_color = (0.11, 0.56, 0.25, 1)
+        self.wait_btn.text = "||  WAIT"
+        self.wait_btn.background_color = (0.98, 0.62, 0.04, 1)
+        self.gps_status_label.text = "Ready (Press START METER)"
+        self.wait_banner_lbl.text = "Auto Wait: Off (Press START)"
 
         self.recalculate_fare()
         self.update_ui_labels()
@@ -651,26 +852,49 @@ class TaxiMeterApp(App):
         self.total_fare = self.val_base + distance_cost + waiting_cost
 
     def update_ui_labels(self):
+        extra_km = max(0.0, self.distance_km - self.base_km_limit)
+        dist_cost = extra_km * self.val_km
+        wait_cost = (self.wait_seconds / 60.0) * self.val_wait
+        wait_min_f = self.wait_seconds / 60.0
+
         self.fare_display.text = f"Rs. {self.total_fare:.2f}"
-        self.km_display.text = f"{self.distance_km:.2f} KM"
-        t_min = self.trip_seconds // 60
+        self.km_display.text = f"{self.distance_km:.2f} km"
+        self.base_card_lbl.text = f"Rs.{int(self.val_base)} / {self.base_km_limit:.1f}km"
+
+        t_hr = self.trip_seconds // 3600
+        t_min = (self.trip_seconds % 3600) // 60
         t_sec = self.trip_seconds % 60
-        self.time_display.text = f"{t_min:02d}:{t_sec:02d}"
+        self.timer_pill.text = f"{t_hr:02d}:{t_min:02d}:{t_sec:02d}"
+        self.time_display.text = f"{(self.trip_seconds // 60):02d}:{t_sec:02d}"
+
         w_min = self.wait_seconds // 60
         w_sec = self.wait_seconds % 60
         self.wait_display.text = f"{w_min:02d}:{w_sec:02d}"
 
+        # Update Breakdown Card
+        self.bd_base_l.text = f"Base Fare ({self.base_km_limit:.1f} km)"
+        self.bd_base_r.text = f"Rs. {self.val_base:.2f}"
+        self.bd_dist_l.text = f"Distance Fare ({extra_km:.2f} km)"
+        self.bd_dist_r.text = f"Rs. {dist_cost:.2f}"
+        self.bd_wait_l.text = f"Waiting Fare ({wait_min_f:.1f} min)"
+        self.bd_wait_r.text = f"Rs. {wait_cost:.2f}"
+        self.bd_tot_r.text = f"Rs. {self.total_fare:.2f}"
+
         if self.is_running:
             if self.is_waiting:
-                self.wait_btn.text = "WAITING..."
-                self.wait_btn.background_color = (0.3, 0.3, 0.8, 1)
+                self.wait_btn.text = "WAITING"
+                self.wait_btn.background_color = (0.25, 0.35, 0.85, 1)
+                self.wait_banner_lbl.text = f"Waiting - Auto Detected ({w_min:02d}:{w_sec:02d})"
             else:
-                self.wait_btn.text = "AUTO WAIT"
-                self.wait_btn.background_color = (0.85, 0.5, 0.1, 1)
+                self.wait_btn.text = "||  WAIT"
+                self.wait_btn.background_color = (0.98, 0.62, 0.04, 1)
+                self.wait_banner_lbl.text = "Meter Running - Moving..."
 
     def update_timer(self, dt):
         now = datetime.datetime.now()
         self.clock_display.text = now.strftime("%d-%m-%Y | %I:%M:%S %p")
+        is_night = (now.hour >= 22 or now.hour < 5)
+        self.shift_badge.text = "NIGHT" if is_night else "MORNING"
 
         if self.is_running:
             self.sync_from_bg_service()
@@ -743,8 +967,8 @@ class TaxiMeterApp(App):
                 save_json_atomic(CTRL_FILE, {"running": True, "distance_km": self.distance_km, "reset": False})
                 self.sync_from_bg_service()
                 self.sync_clock_calculations()
-                self.start_btn.text = "STOP"
-                self.start_btn.background_color = (0.9, 0.2, 0.2, 1)
+                self.start_btn.text = "STOP METER"
+                self.start_btn.background_color = (0.90, 0.22, 0.22, 1)
                 self.set_screen_and_cpu_wake(True)
 
             self.update_ui_labels()
