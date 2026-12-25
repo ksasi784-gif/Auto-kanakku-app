@@ -144,7 +144,7 @@ class BackgroundGpsTracker:
 
         now_ts = time.time()
         spd_kmh = speed * 3.6 if (has_spd and speed) else 0.0
-        state_txt = "MOVING" if spd_kmh >= 1.6 else "STOPPED"
+        state_txt = "MOVING" if spd_kmh >= 3.0 else "STOPPED"
         status_msg = f"GPS: {state_txt} ({spd_kmh:.1f} km/h | Acc:{int(accuracy)}m)"
 
         self.curr_lat = lat
@@ -153,7 +153,8 @@ class BackgroundGpsTracker:
             self.start_lat = lat
             self.start_lon = lon
 
-        if accuracy is not None and accuracy > 25.0:
+        # துல்லியம் 30 மீட்டருக்குள் இருந்தால் எடுத்துக்கொள்ளவும்
+        if accuracy is not None and accuracy > 30.0:
             self.write_live(status_msg)
             return
 
@@ -167,10 +168,12 @@ class BackgroundGpsTracker:
         dist = self.calc_dist(self.last_lat, self.last_lon, lat, lon)
         moving = False
         if has_spd:
-            if speed >= 0.45 and 0.0015 <= dist <= 0.300:
+            # 3.0 km/h = 0.83 m/s
+            if spd_kmh >= 3.0 and 0.001 <= dist <= 0.300:
                 moving = True
         else:
-            if 0.006 <= dist <= 0.300:
+            # GPS வேகம் வராதபோது குறைந்தது 3 மீட்டர் நகர்ந்தால் KM ஏறும்
+            if 0.003 <= dist <= 0.300:
                 moving = True
 
         if moving:
@@ -179,7 +182,7 @@ class BackgroundGpsTracker:
             self.last_lat = lat
             self.last_lon = lon
         else:
-            if spd_kmh < 1.0:
+            if spd_kmh < 1.5:
                 self.last_lat = lat
                 self.last_lon = lon
 
