@@ -1052,7 +1052,9 @@ class TaxiMeterApp(App):
         with open(pdf_path, "wb") as f:
             f.write(pdf_bytes)
 
-    def _save_pdf_to_downloads_and_get_uri(self, local_pdf_path, file_name):
+   def _save_pdf_to_downloads_and_get_uri(self, local_pdf_path, file_name):
+        return None
+(self, local_pdf_path, file_name):
         activity = PythonActivity.mActivity
         resolver = activity.getContentResolver()
         values = ContentValues()
