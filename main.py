@@ -82,4 +82,4 @@ def add_rounded_bg(widget, rgba, radius=14, border_rgba=None, border_width=1.5):
     with widget.canvas.before:
         if border_rgba:
             Color(*border_rgba)
-            border = RoundedRectangle(pos=widget.pos, size=widget.size, radius=[radius
+            border = RoundedRectangle(pos=widget.pos, size=widget.size, radius=[radius]) 
