@@ -124,7 +124,10 @@ class BackgroundGpsTracker:
                     return
                 except Exception:
                     pass
-            self.service.startForeground(101, notif)
+            try:
+                self.service.startForeground(101, notif)
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -132,9 +135,12 @@ class BackgroundGpsTracker:
         r = 6371.0
         d_lat = math.radians(lat2 - lat1)
         d_lon = math.radians(lon2 - lon1)
-        a = (math.sin(d_lat / 2) ** 2 +
-             math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) *
-             math.sin(d_lon / 2) ** 2)
+        a = (
+            math.sin(d_lat / 2) ** 2
+            + math.cos(math.radians(lat1))
+            * math.cos(math.radians(lat2))
+            * math.sin(d_lon / 2) ** 2
+        )
         c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
         return r * c
 
@@ -145,7 +151,7 @@ class BackgroundGpsTracker:
         now_ts = time.time()
         spd_kmh = speed * 3.6 if (has_spd and speed) else 0.0
         state_txt = "MOVING" if spd_kmh >= 3.0 else "STOPPED"
-        status_msg = f"GPS: {state_txt} ({spd_kmh:.1f} km/h | Acc:{int(accuracy)}m)"
+        status_msg = f"GPS: {state_txt} ({spd_kmh:.1f} km/h | Acc: {int(accuracy)}m)"
 
         self.curr_lat = lat
         self.curr_lon = lon
@@ -168,11 +174,9 @@ class BackgroundGpsTracker:
         dist = self.calc_dist(self.last_lat, self.last_lon, lat, lon)
         moving = False
         if has_spd:
-            # 3.0 km/h = 0.83 m/s
             if spd_kmh >= 3.0 and 0.001 <= dist <= 0.300:
                 moving = True
         else:
-            # GPS வேகம் வராதபோது குறைந்தது 3 மீட்டர் நகர்ந்தால் KM ஏறும்
             if 0.003 <= dist <= 0.300:
                 moving = True
 
@@ -231,24 +235,30 @@ class BackgroundGpsTracker:
     def run_loop(self):
         self.start_foreground_notif()
         while True:
-            ctrl = load_json(CTRL_FILE, {"running": False, "distance_km": 0.0})
-            if ctrl.get("running", False):
-                if not self.is_tracking:
-                    self.start_gps(ctrl.get("distance_km", 0.0))
-            else:
-                if self.is_tracking:
-                    self.stop_gps()
-                if ctrl.get("reset", False):
-                    self.distance_km = 0.0
-                    self.last_move_ts = None
-                    self.start_lat = None
-                    self.start_lon = None
-                    self.curr_lat = None
-                    self.curr_lon = None
-                    self.write_live("GPS: Ready (Press START)")
+            try:
+                ctrl = load_json(CTRL_FILE, {"running": False, "distance_km": 0.0})
+                if ctrl.get("running", False):
+                    if not self.is_tracking:
+                        self.start_gps(ctrl.get("distance_km", 0.0))
+                else:
+                    if self.is_tracking:
+                        self.stop_gps()
+                    if ctrl.get("reset", False):
+                        self.distance_km = 0.0
+                        self.last_move_ts = None
+                        self.start_lat = None
+                        self.start_lon = None
+                        self.curr_lat = None
+                        self.curr_lon = None
+                        self.write_live("GPS: Ready (Press START)")
+            except Exception:
+                pass
             time.sleep(1.0)
 
 
 if __name__ == '__main__':
-    tracker = BackgroundGpsTracker()
-    tracker.run_loop()
+    try:
+        tracker = BackgroundGpsTracker()
+        tracker.run_loop()
+    except Exception:
+        pass
